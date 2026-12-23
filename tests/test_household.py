@@ -81,13 +81,12 @@ def test_unknown_decision_key_is_rejected():
         Decisions(tenure=25)  # typo for tenure_years
 
 
-def test_example_household_states_residency(household):
-    assert (household.you.residency, household.partner.residency) == ("pr", "pr")
+def test_example_household_is_citizens(household):
+    assert (household.you.residency, household.partner.residency) == ("citizen", "citizen")
 
 
-def test_residency_is_required(make_person):
-    with pytest.raises(ValidationError, match="residency"):
-        Person(age=30, gross_monthly_income=5000)
+def test_residency_defaults_to_citizen(make_person):
+    assert Person(age=30, gross_monthly_income=5000).residency == "citizen"
     with pytest.raises(ValidationError):
         make_person(residency="tourist")
 

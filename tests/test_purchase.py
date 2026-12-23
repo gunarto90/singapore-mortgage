@@ -23,7 +23,7 @@ def test_reference_purchase_now_joint(household, policy):
     assert not o["downpayment_cash"].cpf_eligible
     assert o["downpayment_cpf_eligible"].amount == pytest.approx(120_000)
     assert o["bsd"].amount == pytest.approx(12_600) and o["bsd"].cpf_eligible
-    assert o["absd"].amount == pytest.approx(30_000) and o["absd"].cpf_eligible
+    assert "absd" not in o  # citizen couple: 0% (the PR rate is tested with a PR owner below)
     assert "cov" not in o  # price == valuation
     assert (plan.key_month, plan.move_in_month) == (1, 3)
     assert o["renovation"].month == 1
@@ -256,8 +256,10 @@ def test_hdb_loan_requires_oa_above_20k_each_to_be_used(household, policy):
 
 
 def test_pr_couple_gets_no_grants(household, policy):
-    plan = plan_purchase(scenario(household, purchase_month=0), policy)
+    prs = _citizens(household, you="pr", partner="pr")   # low income, so only residency rules them out
+    plan = plan_purchase(scenario(prs, purchase_month=0), policy)
     assert plan.grants.total == 0 and plan.grant_used == 0
+    assert by_label(plan)["absd"].amount == pytest.approx(30_000)   # PR-only owners: 5%
 
 
 def test_hdb_loan_needs_no_minimum_cash(household, policy):
@@ -269,7 +271,8 @@ def test_hdb_loan_needs_no_minimum_cash(household, policy):
 
 
 def test_hdb_loan_needs_a_citizen_owner(household, policy):
-    plan = plan_purchase(scenario(household, purchase_month=0, loan_type="hdb"), policy)
+    prs = _citizens(household, you="pr", partner="pr")
+    plan = plan_purchase(scenario(prs, purchase_month=0, loan_type="hdb"), policy)
     assert not plan.loan_ok and "citizen" in plan.reasons[0]
     hh = _citizens(household, you="pr", partner="citizen")
     assert not plan_purchase(scenario(hh, purchase_month=0, owners="solo", loan_type="hdb"), policy).loan_ok

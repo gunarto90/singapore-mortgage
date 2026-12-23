@@ -1,6 +1,7 @@
 """Streamlit UI. No rule logic here: it builds a Scenario, calls the engine, and draws the results."""
 
 import os
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -11,6 +12,7 @@ import yaml
 from engine.household import DEFAULT_RENOVATION, Decisions, Property, Scenario, load_household
 from engine.montecarlo import run_monte_carlo
 from engine.policy import DEFAULT_POLICY_PATH, load_policy
+from engine.rating import milestones
 from engine.scenarios import earliest, run, shock_presets, shock_table, sweep, with_field
 
 ROOT = Path(__file__).resolve().parent
@@ -28,6 +30,8 @@ DEFAULT_RENO_ITEMS = {
 }
 
 st.set_page_config(page_title="SG HDB purchase simulator", layout="wide")
+# A wider sidebar so the itemised renovation table fits; it can still be dragged wider.
+st.markdown("<style>[data-testid='stSidebar'] {min-width: 420px;}</style>", unsafe_allow_html=True)
 
 
 @st.cache_resource
@@ -35,16 +39,33 @@ def policy():
     return load_policy()
 
 
-def money(x: float) -> str:
-    return f"S${x:,.0f}"
+def money(x: float | None) -> str:
+    return "—" if x is None or pd.isna(x) else f"S${x:,.0f}"
+
+
+TODAY = date.today()
+
+
+def when(month: int) -> str:
+    """Simulated month index -> calendar month, e.g. 'Mar 2027' (month 0 is this month)."""
+    years, m = divmod(TODAY.month - 1 + int(month), 12)
+    return date(TODAY.year + years, m + 1, 1).strftime("%b %Y")
+
+
+def calendar_year(months):
+    return TODAY.year + (TODAY.month - 1 + months) / 12
 
 
 # ---------------- Sidebar: inputs ----------------
 sb = st.sidebar
 override = os.environ.get("HDB_HOUSEHOLD")
 source = Path(override) if override else (PRIVATE if PRIVATE.exists() else EXAMPLE)
-sb.caption(f"Household: `{source.name if override else source.relative_to(ROOT)}`"
-           + ("" if source != EXAMPLE else " (synthetic example)"))
+shown = source.name if override else source.relative_to(ROOT)
+if source == EXAMPLE:
+    sb.caption(f"Ages, incomes, CPF, savings, rent and expenses come from `{shown}`: **made-up example numbers**. "
+               "To use your own, copy it to `private_data/household.yaml` (never committed) and edit it.")
+else:
+    sb.caption(f"Ages, incomes, CPF, savings, rent and expenses come from `{shown}`.")
 try:
     household = load_household(source)
 except (ValueError, yaml.YAMLError, OSError) as e:
@@ -76,8 +97,10 @@ if reno_mode == "One total":
 else:
     rows = sb.data_editor(
         pd.DataFrame({"item": list(DEFAULT_RENO_ITEMS), "cost": list(DEFAULT_RENO_ITEMS.values())}),
-        num_rows="dynamic", hide_index=True, key="reno_items",
-        column_config={"cost": st.column_config.NumberColumn("cost (S$, today's prices)", min_value=0, step=500)},
+        num_rows="dynamic", hide_index=True, key="reno_items", use_container_width=True,
+        column_config={"item": st.column_config.TextColumn("Item", width="medium"),
+                       "cost": st.column_config.NumberColumn("S$", min_value=0, step=500, format="%d",
+                                                             width="small")},
     )
     items: dict[str, float] = {}
     for name, cost in zip(rows["item"], rows["cost"]):
@@ -89,11 +112,14 @@ reno_growth = sb.slider("Renovation cost rise per year (%)", 0.0, 8.0, 3.0, 0.5,
                         help="Applied until the purchase month, so buying later costs more.") / 100
 contingency = sb.slider("Renovation contingency (%)", 0, 30, 10) / 100
 reno_months = sb.slider("Months of renovation before moving in", 0, 6, 2)
-agent = sb.slider("Agent fee (% of price)", 0.0, 2.0, 0.0, 0.25) / 100
+agent = sb.slider("Buyer's agent fee (% of price, incl. GST)", 0.0, 5.0, 0.0, 0.25,
+                  help="0 if you buy without an agent. Commission is negotiable; there is no legal cap.") / 100
 
 sb.header("Decisions")
 buy = sb.checkbox("Buy (untick to see the keep-renting baseline only)", True)
-purchase_month = sb.slider("Purchase month (from today)", 0, 60, 0) if buy else None
+purchase_month = sb.slider("Buy in how many months?", 0, 60, 0, help="0 = this month") if buy else None
+if purchase_month is not None:
+    sb.caption(f"Buying in **{when(purchase_month)}**; keys in {when(purchase_month + 1)}.")
 owners = sb.radio("Owners", ["joint", "solo"], horizontal=True)
 incomes = (household.you.gross_monthly_income, household.partner.gross_monthly_income)
 income_split = round(100 * incomes[0] / sum(incomes)) if sum(incomes) else 50
@@ -153,7 +179,45 @@ except ValueError as e:
 
 P = policy()
 result, baseline, summary = run(scenario, P)
+# ---------------- Labels: dates and plain names instead of month numbers and field names ----------------
+younger = "you turn" if household.you.age <= household.partner.age else "your partner turns"
+END = when(scenario.horizon_months() - 1)
+END_NOTE = f"The simulation runs to {END}, when {younger} 65."
+COLUMNS = {
+    "rating": "Rating", "loan": "Loan", "instalment": "Monthly instalment",
+    "min_liquid_months": "Lowest savings (months of spending)", "total_interest": "Total interest",
+    "net_worth_end": f"Net worth in {END}", "vs_rent_end": f"Better off than renting by, {END}",
+    "upfront_etf": "ETFs sold upfront", "upfront_cash": "Cash paid upfront", "reasons": "Why not feasible",
+    "shock": "Scenario", "forced_sales": "Months with forced ETF sales",
+    "buffer_breaches": "Months below the cash buffer",
+}
+MONEY_COLUMNS = {"loan", "instalment", "total_interest", "net_worth_end", "vs_rent_end", "upfront_etf",
+                 "upfront_cash"}
+
+
+def friendly(df: pd.DataFrame) -> pd.DataFrame:
+    """Format money and months, then rename columns to plain words."""
+    df = df.copy()
+    for c in df.columns:
+        if c in MONEY_COLUMNS:
+            df[c] = df[c].map(money)
+        elif c == "min_liquid_months":
+            df[c] = df[c].map(lambda v: f"{v:.1f}")
+    return df.rename(columns=COLUMNS)
+
+
+def milestone_names(s: Scenario) -> dict[str, str]:
+    """Milestone key -> 'Dec 2031 (in 5 years)' or 'Mar 2049 (you turn 55)'."""
+    names = {}
+    for key, month in milestones(s).items():
+        note = f"you turn {key[4:]}" if key.startswith("age_") else f"in {round((month + 1) / 12)} years"
+        names[key] = f"{when(month)} ({note})"
+    return names
+
+
 f, b = result.frame, baseline.frame
+f = f.assign(year=calendar_year(f["month"]))   # charts use calendar years; the data stays monthly
+YEAR = {"year": "Year"}
 
 st.title("Resale HDB purchase simulator")
 st.caption("All amounts in nominal SGD. Planning estimates, not financial advice.")
@@ -174,88 +238,116 @@ with tabs[0]:
                     delta_color="off")
         c[1].metric("Monthly instalment", money(summary.instalment))
         c[2].metric("Upfront total", money(sum(summary.upfront.values())))
-        c[3].metric("Min liquid savings (cash + ETF)", f"{summary.min_liquid_months:.1f} months")
+        c[3].metric("Lowest savings after buying", f"{summary.min_liquid_months:.1f} months",
+                    help="Cash + ETFs, as months of spending, at the lowest point from the purchase on.")
         g = result.plan.grants
         if g.total:
             st.caption(f"Grants: Family {money(g.family)}, EHG {money(g.ehg)}, Proximity {money(g.phg)}; "
                        f"{money(result.plan.grant_used)} used towards the price. Grants are refunded to CPF, "
                        "with accrued interest, if you sell.")
-        st.subheader("Upfront paid by")
-        st.dataframe(pd.DataFrame({"source": list(summary.upfront), "amount": list(summary.upfront.values())}),
-                     hide_index=True)
-        st.subheader("Instalment paid in cash (first month)")
-        st.write({k: money(v) for k, v in summary.instalment_cash.items()})
-    st.subheader("Net worth vs keep renting")
-    st.caption("Property value starts at the price paid (including any COV).")
-    st.dataframe(pd.DataFrame({"buy": summary.net_worth, "buy minus rent": summary.net_worth_vs_rent,
-                               "liquid (cash + ETF)": summary.liquid_net_worth}).map(money))
-    chart = pd.DataFrame({"month": f["month"], "buy": f["net_worth"], "rent": b["net_worth"]})
-    st.plotly_chart(px.line(chart, x="month", y=["buy", "rent"], labels={"value": "Net worth (S$)"}))
+        st.subheader("Where the upfront money comes from")
+        SOURCES = {"cash": "Cash", "etf": "ETFs sold", "cpf_you": "Your CPF", "cpf_partner": "Partner's CPF",
+                   "grant": "Housing grants"}
+        st.dataframe(pd.DataFrame({"Source": [SOURCES.get(k, k) for k in summary.upfront],
+                                   "Amount": [money(v) for v in summary.upfront.values()]}), hide_index=True)
+        st.subheader("Instalment paid in cash, first month")
+        st.dataframe(pd.DataFrame({"You": [money(summary.instalment_cash["you"])],
+                                   "Partner": [money(summary.instalment_cash["partner"])]}), hide_index=True)
+    st.subheader("Net worth: buying vs keep renting")
+    st.caption(f"{END_NOTE} Property value starts at the price paid (including any COV).")
+    worth = pd.DataFrame({"If you buy": summary.net_worth, "Better off than renting by": summary.net_worth_vs_rent,
+                          "Of which cash + ETFs": summary.liquid_net_worth})
+    worth = worth.drop(index="end", errors="ignore").rename(index=milestone_names(scenario))
+    st.dataframe(worth.map(money))
+    year_end = f["month"] % 12 == 11   # one point per year: the balance at each year end
+    chart = pd.DataFrame({"year": f.loc[year_end, "year"].round().astype(int),
+                          "Buy": f.loc[year_end, "net_worth"], "Keep renting": b.loc[year_end, "net_worth"]})
+    st.plotly_chart(px.line(chart, x="year", y=["Buy", "Keep renting"], markers=True,
+                            labels={"value": "Net worth (S$)", "variable": "", **YEAR}))
 
 # ---------------- Cash flow ----------------
 with tabs[1]:
-    flows = pd.DataFrame({"month": f["month"], "rent": f["rent"], "instalment (cash)": f["instalment_cash"],
-                          "instalment (CPF)": f["instalment_cpf"], "running costs": f["running"],
-                          "living + debt": f["expenses"] + f["debt"]})
-    st.plotly_chart(px.area(flows, x="month", y=flows.columns[1:], labels={"value": "S$ per month"}))
-    st.plotly_chart(px.line(f, x="month", y=["cash", "etf"], labels={"value": "S$"}))
+    flows = pd.DataFrame({"year": f["year"], "Rent": f["rent"], "Instalment (cash)": f["instalment_cash"],
+                          "Instalment (CPF)": f["instalment_cpf"], "Running costs": f["running"],
+                          "Living costs + other debt": f["expenses"] + f["debt"]})
+    st.subheader("Monthly spending")
+    st.plotly_chart(px.area(flows, x="year", y=flows.columns[1:],
+                            labels={"value": "S$ per month", "variable": "", **YEAR}))
+    st.subheader("Savings")
+    savings = pd.DataFrame({"year": f["year"], "Cash": f["cash"], "ETFs": f["etf"]})
+    st.plotly_chart(px.line(savings, x="year", y=["Cash", "ETFs"], labels={"value": "S$", "variable": "", **YEAR}))
 
 # ---------------- CPF ----------------
 with tabs[2]:
-    st.plotly_chart(px.line(f, x="month", y=["oa_you", "oa_partner"], labels={"value": "OA balance (S$)"}))
-    used = pd.DataFrame({"month": f["month"],
-                         "you: used + accrued": f["cpf_used_you"] + f["accrued_you"],
-                         "partner: used + accrued": f["cpf_used_partner"] + f["accrued_partner"]})
-    st.plotly_chart(px.line(used, x="month", y=used.columns[1:], labels={"value": "Refund owed on sale (S$)"}))
-    st.write({f"Year {y}": money(v) for y, v in summary.cpf_refund_on_sale.items()})
+    st.subheader("CPF Ordinary Account balance")
+    oa = pd.DataFrame({"year": f["year"], "You": f["oa_you"], "Partner": f["oa_partner"]})
+    st.plotly_chart(px.line(oa, x="year", y=["You", "Partner"], labels={"value": "S$", "variable": "", **YEAR}))
+    st.subheader("CPF to pay back into your accounts if you sell")
+    st.caption("CPF used for the flat (including grants) plus the interest it would have earned.")
+    used = pd.DataFrame({"year": f["year"], "You": f["cpf_used_you"] + f["accrued_you"],
+                         "Partner": f["cpf_used_partner"] + f["accrued_partner"]})
+    st.plotly_chart(px.line(used, x="year", y=["You", "Partner"], labels={"value": "S$", "variable": "", **YEAR}))
+    st.dataframe(pd.DataFrame({"If you sell in": [f"{when(y * 12 - 1)} (after {y} years)"
+                                                  for y in summary.cpf_refund_on_sale],
+                               "Paid back to CPF": [money(v) for v in summary.cpf_refund_on_sale.values()]}),
+                 hide_index=True)
 
 # ---------------- Compare ----------------
 with tabs[3]:
-    def show(title: str, path: str, values: list, extra: tuple[str, ...] = ()):
+    def show(title: str, path: str, values: list, label: str, fmt=str, extra: tuple[str, ...] = ()):
         df = sweep(scenario, path, values, P)
         st.subheader(title)
-        st.dataframe(df[["value", "rating", "loan", "instalment", "min_liquid_months", "total_interest",
-                         "net_worth_end", "vs_rent_end", *extra]], hide_index=True)
+        table = df[["value", "rating", "loan", "instalment", "min_liquid_months", "total_interest",
+                    "net_worth_end", "vs_rent_end", *extra]]
+        table = friendly(table.assign(value=table["value"].map(fmt))).rename(columns={"value": label})
+        st.dataframe(table, hide_index=True)
         return df
+
+    st.caption(END_NOTE)
 
     if purchase_month is None:
         st.info("Tick 'Buy' to compare purchase options.")
     else:
         months = [m for m in range(0, 61, 6) if m + 1 < scenario.horizon_months()]
         if months:
-            timing = show("When to buy", "decisions.purchase_month", months)
+            timing = show("When to buy", "decisions.purchase_month", months, "Buy in", fmt=when)
             e = earliest(timing)
             if e is not None:
-                st.success(f"Earliest Comfortable purchase month: {e}")
+                st.success(f"Earliest Comfortable time to buy: {when(e)}")
             else:
-                st.warning(f"No Comfortable purchase month within {months[-1]} months.")
+                st.warning(f"No Comfortable time to buy before {when(months[-1])}.")
         else:
-            st.info("The horizon is too short to compare purchase months.")
+            st.info("The simulation is too short to compare when to buy.")
         if result.plan is None:
             st.info("Set a feasible loan to compare loan amounts.")
         else:
             max_loan = result.plan.max_loan.amount
-            show("How much to borrow (rest comes from cash, CPF and ETFs)", "decisions.loan_amount",
-                 [round(max_loan * x) for x in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5)],
+            show("How much to borrow (the rest comes from cash, CPF and ETFs)", "decisions.loan_amount",
+                 [round(max_loan * x) for x in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5)], "Loan requested", fmt=money,
                  extra=("upfront_etf", "upfront_cash"))
         own = []
-        for label, o, sp in [("solo", "solo", 100), ("joint 100/0", "joint", 100), ("joint 50/50", "joint", 50),
-                             ("joint by income", "joint", income_split)]:
+        for label, o, sp in [("You alone", "solo", 100), ("Joint, you pay all", "joint", 100),
+                             ("Joint, 50/50", "joint", 50), ("Joint, split by income", "joint", income_split)]:
             s2 = with_field(with_field(scenario, "decisions.owners", o), "decisions.payment_split_pct", sp)
             r2, _, sm = run(s2, P)
-            absd_paid = sum(o.amount for o in r2.plan.outflows if o.label == "absd") if r2.plan else None
-            own.append({"setup": label, "your share %": sp, "rating": sm.rating, "max loan": sm.max_loan,
-                        "ABSD": absd_paid, "grants": sm.upfront["grant"],
-                        "cash instalment you": sm.instalment_cash["you"],
-                        "cash instalment partner": sm.instalment_cash["partner"],
-                        "CPF used you": sm.upfront["cpf_you"], "CPF used partner": sm.upfront["cpf_partner"]})
+            absd_paid = sum(x.amount for x in r2.plan.outflows if x.label == "absd") if r2.plan else None
+            own.append({"Who owns": label, "Your share (%)": sp, "Rating": sm.rating,
+                        "Max loan": money(sm.max_loan), "ABSD": money(absd_paid),
+                        "Grants used": money(sm.upfront["grant"]),
+                        "Your cash instalment": money(sm.instalment_cash["you"]),
+                        "Partner's cash instalment": money(sm.instalment_cash["partner"]),
+                        "Your CPF upfront": money(sm.upfront["cpf_you"]),
+                        "Partner's CPF upfront": money(sm.upfront["cpf_partner"])})
         st.subheader("Solo vs joint")
         st.dataframe(pd.DataFrame(own), hide_index=True)
         if any(residency[k] == "citizen" for k in scenario.decisions.owner_keys()):
-            show("Bank vs HDB loan", "decisions.loan_type", ["bank", "hdb"], extra=("upfront_cash", "reasons"))
-        show("Tenure", "decisions.tenure_years", [15, 20, 25, 30], extra=("reasons",))
+            show("Bank vs HDB loan", "decisions.loan_type", ["bank", "hdb"], "Loan type",
+                 fmt={"bank": "Bank", "hdb": "HDB"}.get, extra=("upfront_cash", "reasons"))
+        show("Loan length", "decisions.tenure_years", [15, 20, 25, 30], "Tenure", fmt=lambda v: f"{v} years",
+             extra=("reasons",))
         if loan_type == "bank":
-            show("Rate after fixed period", "decisions.rate_float", [0.02, 0.025, 0.03, 0.035, 0.04, 0.045])
+            show("Interest rate after the fixed period", "decisions.rate_float",
+                 [0.02, 0.025, 0.03, 0.035, 0.04, 0.045], "Rate", fmt=lambda v: f"{v:.1%}")
         else:
             st.info("The HDB loan rate is fixed in the policy file, so there is no rate comparison.")
 
@@ -263,8 +355,9 @@ with tabs[3]:
 with tabs[4]:
     if purchase_month is not None:
         st.subheader("Stress tests")
-        st.dataframe(shock_table(scenario, P)[["shock", "rating", "min_liquid_months", "forced_sales",
-                                               "buffer_breaches", "vs_rent_end"]], hide_index=True)
+        st.caption(END_NOTE)
+        st.dataframe(friendly(shock_table(scenario, P)[["shock", "rating", "min_liquid_months", "forced_sales",
+                                                        "buffer_breaches", "vs_rent_end"]]), hide_index=True)
     st.subheader("Monte Carlo (ETF returns)")
     st.caption("ETF return is treated as the annualised compound (median) return; read as an average return it is "
                "about σ²/2 optimistic. With 'Buy' unticked this shows the keep-renting baseline.")
@@ -282,8 +375,10 @@ with tabs[4]:
         mc = saved["result"]
         st.metric("Chance of a buffer breach or forced sale", f"{mc.breach_probability:.0%}")
         st.metric("Chance of running out of money", f"{mc.insolvent_probability:.0%}")
-        st.plotly_chart(px.line(mc.percentiles, x="month", y=["p10", "p50", "p90"],
-                                labels={"value": "Net worth (S$)"}))
+        bands = {"p10": "Bad case (1 in 10 worse)", "p50": "Typical", "p90": "Good case (1 in 10 better)"}
+        pct = mc.percentiles.assign(year=calendar_year(mc.percentiles["month"])).rename(columns=bands)
+        st.plotly_chart(px.line(pct, x="year", y=list(bands.values()),
+                                labels={"value": "Net worth (S$)", "variable": "", **YEAR}))
 
 # ---------------- Policy ----------------
 with tabs[5]:

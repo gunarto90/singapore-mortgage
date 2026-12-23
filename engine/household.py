@@ -19,7 +19,7 @@ class Input(BaseModel):
 
 
 class Person(Input):
-    residency: Residency  # required: decides ABSD, HDB loan, grants and whether the flat can be bought
+    residency: Residency = "citizen"  # decides ABSD, HDB loan, grants and whether the flat can be bought
     age: float = Field(ge=21, le=100)
     gross_monthly_income: float = Field(ge=0)
     bonus_months: float = Field(default=0, ge=0)

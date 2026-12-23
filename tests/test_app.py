@@ -35,11 +35,11 @@ def _run_mc(at: AppTest) -> AppTest:
 def test_solo_vs_joint_by_income_differs_from_50_50():
     at = _fresh()
     assert not at.exception
-    own = next(d.value for d in at.dataframe if "setup" in d.value.columns).set_index("setup")
+    own = next(d.value for d in at.dataframe if "Who owns" in d.value.columns).set_index("Who owns")
     assert len(own) == 4
     # incomes 9,000 vs 7,000 -> 56/44; the sidebar is on the default 50/50 preset
-    assert own.loc["joint 50/50", "your share %"] == 50
-    assert own.loc["joint by income", "your share %"] == 56
+    assert own.loc["Joint, 50/50", "Your share (%)"] == 50
+    assert own.loc["Joint, split by income", "Your share (%)"] == 56
 
 
 def test_monte_carlo_result_survives_rerun():
@@ -97,6 +97,18 @@ def test_citizen_couple_with_hdb_loan_shows_grants(tmp_path, monkeypatch):
     assert any(s.value == "Bank vs HDB loan" for s in at.subheader)
 
 
+def test_net_worth_rows_are_labelled_in_years_from_today():
+    at = _fresh()
+    worth = next(d.value for d in at.dataframe if "Better off than renting by" in d.value.columns)
+    # rows are calendar months with a plain note; no unexplained "end" row
+    notes = [row.split(" (", 1)[1] for row in worth.index]
+    assert notes == ["in 5 years)", "in 10 years)", "in 20 years)", "you turn 55)", "you turn 65)"]
+    assert all(row[:3].isalpha() and row[4:8].isdigit() for row in worth.index)   # e.g. "Nov 2031 (...)"
+    timing = next(d.value for d in at.dataframe if "Buy in" in d.value.columns)
+    assert any(c.startswith("Net worth in ") for c in timing.columns)
+    assert not any("_" in c for c in timing.columns)   # no raw field names
+
+
 def test_bank_rate_survives_switching_to_hdb_loan_and_back():
     at = _fresh()
     _by_label(at.sidebar.slider, "Bank: rate after fixed period (%)").set_value(4.5).run()
@@ -108,7 +120,7 @@ def test_bank_rate_survives_switching_to_hdb_loan_and_back():
 
 def test_hdb_comparison_hidden_when_no_owner_is_a_citizen():
     at = _fresh()
-    _by_label(at.sidebar.selectbox, "Partner: residency").set_value("citizen")
+    _by_label(at.sidebar.selectbox, "You: residency").set_value("pr")
     _by_label(at.sidebar.radio, "Owners").set_value("solo").run()   # PR owns alone, citizen spouse occupies
     assert not at.exception
     assert not any(s.value == "Bank vs HDB loan" for s in at.subheader)

@@ -1,6 +1,6 @@
 # Synthetic example household. Copy to private_data/household.yaml and put your real numbers there.
 you:
-  residency: pr        # citizen, pr or foreigner
+  residency: citizen   # citizen, pr or foreigner
   age: 32
   gross_monthly_income: 9000
   bonus_months: 2
@@ -11,7 +11,7 @@ you:
   tax_reliefs_annual: 1000
   other_monthly_debt: 0
 partner:
-  residency: pr
+  residency: citizen
   age: 31
   gross_monthly_income: 7000
   bonus_months: 1
