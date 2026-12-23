@@ -67,15 +67,17 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
     property_value = 0.0
     housing_cash_prev = hh.rent
     vl_warned = False
-    upfront = {"cash": 0.0, "etf": 0.0, **{f"cpf_{k}": 0.0 for k in PEOPLE}}
+    upfront = {"cash": 0.0, "etf": 0.0, **{f"cpf_{k}": 0.0 for k in PEOPLE}, "grant": 0.0}
+    rate_override = policy.hdb_loan.rate if plan is not None and plan.loan_type == "hdb" else None
     rows = []
 
     for m in range(months):
         events: list[str] = []
         etf_for_running = [0.0]
         flows = dict(income_net=0.0, cpf_contrib=0.0, etf_gain=0.0, cpf_interest=0.0, property_gain=0.0,
-                     rent=0.0, expenses=0.0, debt=0.0, running=0.0, loan_interest=0.0, costs=0.0, sell_fees=0.0)
+                     grant=0.0, rent=0.0, expenses=0.0, debt=0.0, running=0.0, loan_interest=0.0, costs=0.0, sell_fees=0.0)
         rent_m = hh.rent * (1 + hh.rent_growth) ** (m // 12)
+        rate_m = market.rates[m] if rate_override is None else rate_override  # HDB loan: fixed rate
         expenses_m = hh.monthly_expenses * (1 + hh.expense_inflation) ** (m // 12)
         need = expenses_m + housing_cash_prev
         w.buffer = hh.buffer_months * need
@@ -131,10 +133,24 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
                 property_value = plan.price
                 events.append("purchase")
             for o in (o for o in plan.outflows if o.month == m):
+                amount = o.amount
+                if o.label == "downpayment_cpf_eligible":
+                    # Grants are credited to each owner's OA and pay the price before anything else. They
+                    # count as CPF used (refunded with accrued interest on sale) and against the CPF limit.
+                    for k, g in plan.grant_by.items():
+                        w.cpf_used[k] += g
+                        w.cpf_limit_left = max(0.0, w.cpf_limit_left - g)
+                        upfront["grant"] += g
+                        flows["grant"] += g
+                        amount -= g
                 allowance = None
                 if o.cpf_eligible:
-                    allowance = {k: min(o.amount * d.share(k), cap_left[k]) for k in owners}
-                r = pay(o.amount, allowance, purpose="purchase")
+                    allowance = {k: min(amount * d.share(k), cap_left[k]) for k in owners}
+                    if o.label == "downpayment_cpf_eligible":
+                        # HDB loan: OA above the retained amount must pay the price, whatever the CPF cap.
+                        for k, req in plan.cpf_required_by.items():
+                            allowance[k] = max(allowance[k], req)
+                r = pay(amount, allowance, purpose="purchase")
                 for k, used in r.cpf.items():
                     cap_left[k] -= used
                     upfront[f"cpf_{k}"] += used
@@ -155,7 +171,7 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             flows["rent"] = rent_m
         if plan is not None and m >= plan.key_month and loan_balance > 0:
             remaining = d.tenure_years * 12 - (m - plan.key_month)
-            step = loan_step(loan_balance, market.rates[m], remaining)
+            step = loan_step(loan_balance, rate_m, remaining)
             instalment = step.payment
             allowance = {k: instalment * d.share(k) for k in owners if d.cpf_for_monthly(k)}
             r = pay(instalment, allowance)
@@ -220,7 +236,7 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             **{f"ma_{k}": ma[k] for k in PEOPLE},
             **{f"cpf_used_{k}": w.cpf_used[k] for k in PEOPLE},
             **{f"accrued_{k}": accrued[k] for k in PEOPLE},
-            loan_balance=loan_balance, rate=market.rates[m] if plan is not None else 0.0,
+            loan_balance=loan_balance, rate=rate_m if plan is not None else 0.0,
             instalment=instalment, instalment_cpf=instalment_cpf, instalment_cash=instalment_cash,
             **{f"instalment_cpf_{k}": instalment_cpf_by[k] for k in PEOPLE},
             property_value=property_value, take_home=take_home, monthly_need=need, buffer=w.buffer,

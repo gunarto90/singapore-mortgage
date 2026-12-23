@@ -3,8 +3,9 @@
 A local simulator for buying a resale HDB flat with a bank loan, as one owner or two. It compares when to buy, how much
 to borrow, how to split CPF, cash and ETFs, and the cost against renting.
 
-Scope: the rules cover first-time buyers who are Singapore permanent residents (5% ABSD, no HDB loan or grants).
-Citizen rules, BTO flats and private property are not modelled.
+Scope: first-time couples who are Singapore citizens, permanent residents (PRs), or a citizen + PR mix. Residency
+sets the ABSD rate, whether an HDB loan is allowed, and the Family, Enhanced (EHG) and Proximity housing grants.
+A foreigner cannot own an HDB flat. Singles, second-timers, BTO flats and private property are not modelled.
 
 ```bash
 uv sync

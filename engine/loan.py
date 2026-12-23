@@ -1,9 +1,9 @@
-"""Bank loan limits (LTV, MSR, TDSR) and amortisation."""
+"""Loan limits (bank: LTV, MSR, TDSR; HDB: LTV, MSR, tenure caps) and amortisation."""
 
 from dataclasses import dataclass
 
 from engine.household import Person
-from engine.policy import LoanPolicy
+from engine.policy import LoanPolicy, Policy
 
 
 def instalment(principal: float, annual_rate: float, months: int) -> float:
@@ -100,3 +100,29 @@ def max_loan(
     }
     binding = min(limits, key=limits.get)
     return MaxLoan(limits[binding], binding, limits, rule)
+
+
+def max_hdb_loan(
+    price: float, valuation: float, tenure_years: int, owners: list[Person], lease_factor: float,
+    remaining_lease: float, policy: Policy,
+) -> tuple[MaxLoan, list[str]]:
+    """HDB concessionary loan: LTV (pro-rated for a short lease) and MSR at max(floor, HDB rate); no TDSR and
+    no minimum cash. Returns the limit and why the requested tenure is not allowed (empty = allowed).
+    Income is counted as for a bank loan (bonus after the variable-income haircut)."""
+    h = policy.hdb_loan
+    average_age = sum(p.age for p in owners) / len(owners)
+    caps = {
+        f"{h.max_tenure} years": h.max_tenure,
+        f"{h.tenure_age_limit:g} minus the owners' average age": h.tenure_age_limit - average_age,
+        f"remaining lease minus {h.lease_left_after_tenure:g} years": remaining_lease - h.lease_left_after_tenure,
+    }
+    reasons = [f"HDB loan tenure {tenure_years}y is longer than {name} ({cap:.1f}y)"
+               for name, cap in caps.items() if tenure_years > cap + 1e-9]
+    ltv = h.ltv * lease_factor
+    income = sum(loan_limit_income(p, policy.loan) for p in owners)
+    limits = {
+        "LTV": ltv * min(price, valuation),
+        "MSR": principal_for_instalment(h.msr * income, max(h.assessment_rate_floor, h.rate), tenure_years * 12),
+    }
+    binding = min(limits, key=limits.get)
+    return MaxLoan(limits[binding], binding, limits, LtvRule(ltv, 0.0, "")), reasons

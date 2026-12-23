@@ -53,8 +53,13 @@ def cpf_usage_limit(
     Valuation Limit = min(price, valuation). If the lease ends before the youngest owner turns 95, the limit
     falls by `lease_cut_per_year` of the VL for each year short. No CPF below the minimum lease.
     """
+    return min(price, valuation) * lease_factor(remaining_lease, youngest_owner_age, policy)
+
+
+def lease_factor(remaining_lease: float, youngest_owner_age: float, policy: CpfPolicy) -> float:
+    """Share of the full amount allowed when the lease ends before the youngest owner turns 95.
+    Used for CPF use, the HDB loan LTV and the EHG (the last two reuse the CPF rule; HDB gives no formula)."""
     if remaining_lease < policy.min_lease_years:
         return 0.0
-    vl = min(price, valuation)
     shortfall = max(0.0, policy.lease_cover_age - (youngest_owner_age + remaining_lease))
-    return vl * max(0.0, 1 - policy.lease_cut_per_year * shortfall)
+    return max(0.0, 1 - policy.lease_cut_per_year * shortfall)

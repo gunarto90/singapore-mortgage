@@ -77,6 +77,50 @@ def test_itemised_renovation_mode_shows_items_and_total():
     assert _by_label(at.metric, "Upfront total").value == upfront_total  # default items add up to S$50,000
 
 
+def _low_income_household(tmp_path, monkeypatch):
+    low = tmp_path / "household.yaml"
+    text = (EXAMPLE.read_text().replace("gross_monthly_income: 9000", "gross_monthly_income: 4000")
+            .replace("gross_monthly_income: 7000", "gross_monthly_income: 2000"))
+    low.write_text(text)
+    monkeypatch.setenv("HDB_HOUSEHOLD", str(low))
+
+
+def test_citizen_couple_with_hdb_loan_shows_grants(tmp_path, monkeypatch):
+    _low_income_household(tmp_path, monkeypatch)
+    at = _fresh()
+    _by_label(at.sidebar.selectbox, "You: residency").set_value("citizen")
+    _by_label(at.sidebar.selectbox, "Partner: residency").set_value("citizen")
+    _by_label(at.sidebar.radio, "Loan").set_value("hdb").run()
+    assert not at.exception
+    assert not at.error
+    assert any("Grants: Family S$80,000" in c.value for c in at.caption)
+    assert any(s.value == "Bank vs HDB loan" for s in at.subheader)
+
+
+def test_bank_rate_survives_switching_to_hdb_loan_and_back():
+    at = _fresh()
+    _by_label(at.sidebar.slider, "Bank: rate after fixed period (%)").set_value(4.5).run()
+    _by_label(at.sidebar.radio, "Loan").set_value("hdb").run()
+    _by_label(at.sidebar.radio, "Loan").set_value("bank").run()
+    assert not at.exception
+    assert _by_label(at.sidebar.slider, "Bank: rate after fixed period (%)").value == 4.5
+
+
+def test_hdb_comparison_hidden_when_no_owner_is_a_citizen():
+    at = _fresh()
+    _by_label(at.sidebar.selectbox, "Partner: residency").set_value("citizen")
+    _by_label(at.sidebar.radio, "Owners").set_value("solo").run()   # PR owns alone, citizen spouse occupies
+    assert not at.exception
+    assert not any(s.value == "Bank vs HDB loan" for s in at.subheader)
+
+
+def test_foreign_partner_as_joint_owner_is_not_feasible():
+    at = _fresh()
+    _by_label(at.sidebar.selectbox, "Partner: residency").set_value("foreigner").run()
+    assert not at.exception
+    assert any("foreigner cannot own" in e.value for e in at.error)
+
+
 def test_bad_household_yaml_shows_error_not_traceback(tmp_path, monkeypatch):
     bad = tmp_path / "household.yaml"
     bad.write_text(EXAMPLE.read_text().replace("age: 32", "agee: 32"))

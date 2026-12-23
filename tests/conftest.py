@@ -21,7 +21,7 @@ def household() -> Household:
 @pytest.fixture
 def make_person():
     def _make(**overrides) -> Person:
-        base = dict(age=32, gross_monthly_income=8000, bonus_months=0, cpf_oa=50000)
+        base = dict(residency="pr", age=32, gross_monthly_income=8000, bonus_months=0, cpf_oa=50000)
         base.update(overrides)
         return Person(**base)
 

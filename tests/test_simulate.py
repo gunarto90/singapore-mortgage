@@ -6,7 +6,7 @@ from engine.loan import instalment
 from engine.market import deterministic
 from engine.simulate import simulate
 
-FLOW_IN = ["income_net", "cpf_contrib", "etf_gain", "cpf_interest", "property_gain"]
+FLOW_IN = ["income_net", "cpf_contrib", "etf_gain", "cpf_interest", "property_gain", "grant"]
 FLOW_OUT = ["rent", "expenses", "debt", "running", "loan_interest", "costs", "sell_fees"]
 
 
@@ -22,6 +22,16 @@ def _poor(household):
                                    "partner": poor.partner.model_copy(update={"cpf_oa": 0})})
 
 
+def _citizens(household):
+    """Citizen couple earning 6,000 a month in total (no bonus): Family Grant 80,000 + EHG 50,000."""
+    return household.model_copy(update={
+        "you": household.you.model_copy(update={"residency": "citizen", "gross_monthly_income": 4_000,
+                                                 "bonus_months": 0}),
+        "partner": household.partner.model_copy(update={"residency": "citizen", "gross_monthly_income": 2_000,
+                                                         "bonus_months": 0}),
+    })
+
+
 def _crisis():
     return Shocks(market_crash_pct=0.35, market_crash_month=5,
                   income=[IncomeShock(person="you", factor=0, start_month=6, months=24)])
@@ -35,6 +45,8 @@ CONSERVATION_CASES = {
     "keep-renting": lambda h: (h, {}, dict(purchase_month=None)),
     "insolvent": lambda h: (_poor(h), {}, dict(purchase_month=0)),
     "forced-sale": lambda h: (h.model_copy(update={"monthly_expenses": 20_000}), {}, dict(purchase_month=None)),
+    "citizens-grants-hdb-loan": lambda h: (_citizens(h), {}, dict(purchase_month=3, loan_type="hdb")),
+    "grants-cut-the-loan": lambda h: (_citizens(h), dict(prop=Property(price=300_000)), dict(purchase_month=0)),
 }
 
 
@@ -148,3 +160,36 @@ def test_forced_sale_when_spending_exceeds_income(household, policy):
     broke = household.model_copy(update={"monthly_expenses": 20_000})
     f = run(broke, policy, purchase_month=None).frame
     assert "forced_sale" in f.loc[0, "events"]
+
+
+def test_grants_pay_part_of_the_price_and_are_owed_back_to_cpf(household, policy):
+    r = run(_citizens(household), policy, purchase_month=0)
+    assert r.feasible
+    assert r.upfront["grant"] == pytest.approx(130_000)
+    assert sum(r.upfront.values()) == pytest.approx(sum(o.amount for o in r.plan.outflows))
+    f = r.frame
+    assert f.loc[0, "grant"] == pytest.approx(130_000)
+    # each owner's grant share counts as CPF used, on top of their own OA, and so is owed back on sale
+    assert f.loc[0, "cpf_used_you"] == pytest.approx(r.upfront["cpf_you"] + 65_000)  # no instalment yet
+    assert f.loc[12, "accrued_you"] > 0
+
+
+def test_hdb_loan_uses_oa_above_20k_even_with_cpf_caps_at_zero(household, policy):
+    r = run(_citizens(household), policy, purchase_month=0, loan_type="hdb",
+            cpf_downpayment_you=0, cpf_downpayment_partner=0)
+    assert r.upfront["cpf_you"] >= 70_000 - 1e-6 and r.upfront["cpf_partner"] >= 50_000 - 1e-6
+
+
+def test_hdb_loan_uses_the_hdb_rate_not_the_rate_sliders(household, policy):
+    r = run(_citizens(household), policy, purchase_month=0, loan_type="hdb", rate_fixed=0.05, rate_float=0.06)
+    f = r.frame
+    assert r.feasible
+    assert (f.loc[1:, "rate"] == policy.hdb_loan.rate).all()
+    assert f.loc[1, "instalment"] == pytest.approx(instalment(r.plan.loan, policy.hdb_loan.rate, 300))
+
+
+def test_zero_hdb_rate_is_used_not_replaced(household, policy):
+    zero = policy.model_copy(update={"hdb_loan": policy.hdb_loan.model_copy(update={"rate": 0.0})})
+    s = Scenario(household=_citizens(household), decisions=Decisions(purchase_month=0, loan_type="hdb"))
+    f = simulate(s, zero, deterministic(s)).frame
+    assert f.loc[1, "rate"] == 0.0

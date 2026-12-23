@@ -5,6 +5,7 @@ from engine.loan import (
     loan_limit_income,
     loan_step,
     ltv_rule,
+    max_hdb_loan,
     max_loan,
     principal_for_instalment,
     weighted_age,
@@ -107,3 +108,40 @@ def test_max_loan_ltv_binds_for_two_incomes_and_uses_valuation(make_person, poli
     ml = max_loan(600_000, 590_000, 25, [a, b], policy.loan)
     assert ml.binding == "LTV"
     assert ml.amount == pytest.approx(0.75 * 590_000)
+
+
+def test_hdb_loan_ltv_and_msr_at_floor_rate(make_person, policy):
+    owner = make_person(age=30, gross_monthly_income=5_000)
+    ml, reasons = max_hdb_loan(600_000, 590_000, 25, [owner], 1.0, 70, policy)
+    assert reasons == []
+    assert ml.limits["LTV"] == pytest.approx(0.75 * 590_000)
+    # MSR 30% of 5,000 at the 3.0% floor (HDB rate 2.6% is lower) over 25 years; no TDSR
+    assert ml.limits["MSR"] == pytest.approx(principal_for_instalment(1_500, 0.03, 300))
+    assert "TDSR" not in ml.limits
+    assert ml.binding == "MSR"
+    assert ml.rule.min_cash_pct == 0.0
+
+
+def test_hdb_loan_ltv_cut_for_short_lease(make_person, policy):
+    owner = make_person(age=30, gross_monthly_income=20_000)
+    ml, _ = max_hdb_loan(600_000, 600_000, 20, [owner], 0.72, 50, policy)
+    assert ml.limits["LTV"] == pytest.approx(0.75 * 0.72 * 600_000)
+
+
+@pytest.mark.parametrize("tenure, ages, lease, phrase", [
+    (30, (30, 30), 70, "25 years"),
+    (25, (45, 45), 70, "65 minus"),      # 65 - 45 = 20 < 25
+    (25, (30, 30), 40, "lease"),         # 40 - 20 = 20 < 25
+])
+def test_hdb_loan_tenure_caps(make_person, policy, tenure, ages, lease, phrase):
+    owners = [make_person(age=a, gross_monthly_income=6_000) for a in ages]
+    _, reasons = max_hdb_loan(600_000, 600_000, tenure, owners, 1.0, lease, policy)
+    assert reasons and phrase in reasons[0]
+
+
+def test_hdb_tenure_uses_plain_average_age(make_person, policy):
+    owners = [make_person(age=50, gross_monthly_income=1_000), make_person(age=30, gross_monthly_income=20_000)]
+    _, reasons = max_hdb_loan(600_000, 600_000, 25, owners, 1.0, 70, policy)
+    assert reasons == []   # average age 40: 65 - 40 = 25; an income-weighted age would be about 31
+    _, reasons = max_hdb_loan(600_000, 600_000, 25, owners[:1] * 2, 1.0, 70, policy)
+    assert reasons

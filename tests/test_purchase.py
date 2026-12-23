@@ -1,7 +1,7 @@
 import pytest
 
 from engine.household import Decisions, Property, Scenario
-from engine.purchase import income_at, plan_purchase
+from engine.purchase import household_income, income_at, plan_purchase
 
 
 def scenario(household, **decisions):
@@ -164,3 +164,125 @@ def test_cov_is_not_paid_twice(household, policy):
     paid_towards_price = o["cov"].amount + o["downpayment_cash"].amount + o["downpayment_cpf_eligible"].amount
     assert paid_towards_price == pytest.approx(plan.price - plan.loan)
     assert o["cov"].amount == pytest.approx(40_000)
+
+
+def _citizens(household, you="citizen", partner="citizen", you_income=4_000, partner_income=2_000):
+    """Low incomes (6,000 a month, no bonus) so the household is under every grant and HDB loan ceiling."""
+    return household.model_copy(update={
+        "you": household.you.model_copy(update={"residency": you, "gross_monthly_income": you_income,
+                                                 "bonus_months": 0}),
+        "partner": household.partner.model_copy(update={"residency": partner,
+                                                         "gross_monthly_income": partner_income,
+                                                         "bonus_months": 0}),
+    })
+
+
+def test_household_income_counts_both_people_and_spreads_bonus(household):
+    # you 9,000 + 2 bonus months, partner 7,000 + 1 bonus month
+    assert household_income(household, 0) == pytest.approx(9_000 * 14 / 12 + 7_000 * 13 / 12)
+
+
+def test_citizen_couple_pays_no_absd(household, policy):
+    plan = plan_purchase(scenario(_citizens(household), purchase_month=0), policy)
+    assert "absd" not in by_label(plan)
+
+
+def test_sc_pr_couple_joint_pays_no_absd_but_pr_alone_does(household, policy):
+    hh = _citizens(household, you="pr", partner="citizen")
+    assert "absd" not in by_label(plan_purchase(scenario(hh, purchase_month=0), policy))
+    solo = plan_purchase(scenario(hh, purchase_month=0, owners="solo"), policy)
+    assert by_label(solo)["absd"].amount == pytest.approx(30_000)
+
+
+def test_foreign_owner_is_not_feasible(household, policy):
+    hh = _citizens(household, partner="foreigner")
+    plan = plan_purchase(scenario(hh, purchase_month=0), policy)
+    assert not plan.loan_ok and "foreigner" in plan.reasons[0]
+    assert plan_purchase(scenario(hh, purchase_month=0, owners="solo"), policy).loan_ok
+
+
+def test_grants_pay_the_cpf_part_of_the_downpayment(household, policy):
+    plan = plan_purchase(scenario(_citizens(household), purchase_month=0), policy)
+    assert plan.grants.total == 130_000          # Family 80,000 + EHG 50,000 at 6,000 a month
+    o = by_label(plan)
+    assert o["downpayment_cpf_eligible"].amount > 130_000
+    assert plan.grant_used == 130_000
+    assert plan.grant_by == {"you": 65_000, "partner": 65_000}
+
+
+def test_grants_above_the_downpayment_reduce_the_loan(household, policy):
+    s = Scenario(household=_citizens(household), property=Property(price=300_000),
+                 decisions=Decisions(purchase_month=0, tenure_years=25))
+    plan = plan_purchase(s, policy)
+    # max loan 225,000 (75% LTV); 5% cash = 15,000; CPF part 60,000 < 130,000 grants -> loan cut by 70,000
+    assert plan.loan == pytest.approx(155_000)
+    assert by_label(plan)["downpayment_cpf_eligible"].amount == pytest.approx(130_000)
+    assert plan.grant_used == pytest.approx(130_000)
+
+
+def test_grants_that_cannot_be_used_are_capped_and_warned(household, policy):
+    s = Scenario(household=_citizens(household), property=Property(price=100_000),
+                 decisions=Decisions(purchase_month=0, loan_amount=0))
+    plan = plan_purchase(s, policy)
+    assert plan.loan == 0
+    assert plan.grant_used == pytest.approx(100_000 - 5_000)   # all but the cash option + exercise fees
+    assert any("grants" in w and "unused" in w for w in plan.warnings)
+
+
+def test_solo_owner_can_use_only_their_share_of_the_grants(household, policy):
+    plan = plan_purchase(scenario(_citizens(household), purchase_month=0, owners="solo"), policy)
+    assert plan.grants.total == 130_000
+    assert plan.grant_by == {"you": 65_000}          # the occupier spouse's half cannot be used
+    assert plan.grant_used == 65_000
+    assert any("occupier" in w for w in plan.warnings)
+
+
+def test_grants_capped_at_the_cpf_housing_limit(household, policy):
+    # 21-year lease, youngest owner 31: 43 years short of 95 -> CPF limit 14% of the price
+    s = Scenario(household=_citizens(household), property=Property(price=600_000, remaining_lease_years=21),
+                 decisions=Decisions(purchase_month=0))
+    plan = plan_purchase(s, policy)
+    assert plan.grant_used <= plan.cpf_limit + 1e-6
+
+
+def test_hdb_loan_requires_oa_above_20k_each_to_be_used(household, policy):
+    # example OA: you 90,000, partner 70,000 -> 70,000 + 50,000 = 120,000 must go into the price
+    plan = plan_purchase(scenario(_citizens(household), purchase_month=0, loan_type="hdb"), policy)
+    assert plan.cpf_required_by == {"you": 70_000, "partner": 50_000}
+    price_on_cpf = by_label(plan)["downpayment_cpf_eligible"].amount
+    assert price_on_cpf >= plan.grant_used + 120_000 - 1e-6
+    bank = plan_purchase(scenario(_citizens(household), purchase_month=0), policy)
+    assert bank.cpf_required_by == {}
+
+
+def test_pr_couple_gets_no_grants(household, policy):
+    plan = plan_purchase(scenario(household, purchase_month=0), policy)
+    assert plan.grants.total == 0 and plan.grant_used == 0
+
+
+def test_hdb_loan_needs_no_minimum_cash(household, policy):
+    plan = plan_purchase(scenario(_citizens(household), purchase_month=0, loan_type="hdb"), policy)
+    assert plan.loan_ok
+    assert plan.loan_type == "hdb"
+    assert by_label(plan)["downpayment_cash"].amount == pytest.approx(5_000)  # option + exercise fees only
+    assert "TDSR" not in plan.max_loan.limits
+
+
+def test_hdb_loan_needs_a_citizen_owner(household, policy):
+    plan = plan_purchase(scenario(household, purchase_month=0, loan_type="hdb"), policy)
+    assert not plan.loan_ok and "citizen" in plan.reasons[0]
+    hh = _citizens(household, you="pr", partner="citizen")
+    assert not plan_purchase(scenario(hh, purchase_month=0, owners="solo", loan_type="hdb"), policy).loan_ok
+    assert plan_purchase(scenario(hh, purchase_month=0, loan_type="hdb"), policy).loan_ok
+
+
+def test_hdb_loan_income_ceiling_includes_the_occupier(household, policy):
+    hh = _citizens(household, you_income=9_000, partner_income=7_500)  # 16,500 > 16,000
+    plan = plan_purchase(scenario(hh, purchase_month=0, owners="solo", loan_type="hdb"), policy)
+    assert not plan.loan_ok and "16,000" in plan.reasons[0]
+
+
+def test_hdb_loan_tenure_over_25_years_is_not_allowed(household, policy):
+    plan = plan_purchase(scenario(_citizens(household), purchase_month=0, loan_type="hdb", tenure_years=30),
+                         policy)
+    assert not plan.loan_ok and "25 years" in plan.reasons[0]

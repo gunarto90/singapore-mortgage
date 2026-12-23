@@ -6,7 +6,7 @@ from engine.stamp_duty import absd, bsd, dutiable_value
 def test_reference_flat(policy):
     sd = policy.stamp_duty
     assert bsd(600_000, 600_000, sd) == pytest.approx(12_600)
-    assert absd(600_000, 600_000, sd) == pytest.approx(30_000)
+    assert absd(600_000, 600_000, sd.absd_pr_first) == pytest.approx(30_000)
 
 
 @pytest.mark.parametrize(

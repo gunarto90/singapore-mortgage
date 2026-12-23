@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 PersonKey = Literal["you", "partner"]
 PEOPLE: tuple[PersonKey, PersonKey] = ("you", "partner")
 CpfCap = float | Literal["max"]
+Residency = Literal["citizen", "pr", "foreigner"]
 
 
 class Input(BaseModel):
@@ -18,6 +19,7 @@ class Input(BaseModel):
 
 
 class Person(Input):
+    residency: Residency  # required: decides ABSD, HDB loan, grants and whether the flat can be bought
     age: float = Field(ge=21, le=100)
     gross_monthly_income: float = Field(ge=0)
     bonus_months: float = Field(default=0, ge=0)
@@ -62,6 +64,7 @@ class Property(Input):
     price: float = Field(default=600_000, gt=0)
     valuation: float | None = Field(default=None, gt=0)  # None means "same as price"
     remaining_lease_years: float = Field(default=70, gt=0, le=99)
+    flat_size: Literal["2-4 room", "5-room or bigger"] = "2-4 room"  # sets the Family Grant amount
     price_growth: float = 0.02
     renovation_budget: float | None = Field(default=None, ge=0)  # one total; None = DEFAULT_RENOVATION
     # Or itemise it (e.g. {carpentry: 18000, kitchen: 12000}); the items are summed. Set one or the other.
@@ -100,6 +103,8 @@ class Decisions(Input):
     payment_split_pct: float = Field(default=50, ge=0, le=100)  # your share; forced to 100 when solo
     tenure_years: int = Field(default=25, ge=5, le=30)
     loan_amount: float | Literal["max"] = "max"
+    loan_type: Literal["bank", "hdb"] = "bank"  # hdb = HDB concessionary loan (needs a citizen owner)
+    proximity: Literal["none", "near", "with"] = "none"  # to parents/children, for the Proximity Housing Grant
     cpf_downpayment_you: CpfCap = "max"
     cpf_downpayment_partner: CpfCap = "max"
     cpf_for_monthly_you: bool = True

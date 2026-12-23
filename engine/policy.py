@@ -29,6 +29,36 @@ class LoanPolicy(BaseModel):
 class StampDutyPolicy(BaseModel):
     bsd_tiers: list[Tier]
     absd_pr_first: float
+    absd_sc_first: float
+
+
+class HdbLoanPolicy(BaseModel):
+    rate: float
+    ltv: float
+    max_tenure: int
+    tenure_age_limit: float
+    lease_left_after_tenure: float
+    msr: float
+    assessment_rate_floor: float
+    income_ceiling: float
+    oa_retain: float
+
+
+class FamilyGrant(BaseModel):
+    small_sc_sc: float
+    small_sc_pr: float
+    large_sc_sc: float
+    large_sc_pr: float
+
+
+class GrantsPolicy(BaseModel):
+    min_lease_years: float
+    family_income_ceiling: float
+    family_grant: FamilyGrant
+    ehg_income_ceiling: float
+    ehg_bands: list[tuple[float, float]]  # (income up to, grant), ascending income
+    phg_with: float
+    phg_near: float
 
 
 class CpfBand(BaseModel):
@@ -75,6 +105,8 @@ class Policy(BaseModel):
     checked_on: date
     loan: LoanPolicy
     stamp_duty: StampDutyPolicy
+    hdb_loan: HdbLoanPolicy
+    grants: GrantsPolicy
     cpf: CpfPolicy
     income_tax: IncomeTaxPolicy
     fees: FeesPolicy

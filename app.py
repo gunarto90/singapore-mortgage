@@ -51,10 +51,23 @@ except (ValueError, yaml.YAMLError, OSError) as e:
     st.error(f"Could not load {source}: {e}")
     st.stop()
 
+sb.header("Buyers")
+RESIDENCY = {"citizen": "Singapore citizen", "pr": "Singapore PR", "foreigner": "Foreigner"}
+residency = {}
+for key, label in (("you", "You"), ("partner", "Partner")):
+    current = household.person(key).residency
+    residency[key] = sb.selectbox(f"{label}: residency", list(RESIDENCY), index=list(RESIDENCY).index(current),
+                                  format_func=RESIDENCY.get, key=f"residency_{key}")
+household = household.model_copy(update={
+    k: household.person(k).model_copy(update={"residency": residency[k]}) for k in residency})
+sb.caption("Decides ABSD, the HDB loan and grants. A foreigner cannot own an HDB flat.")
+
 sb.header("Flat")
 price = sb.number_input("Price today (S$)", 100_000, 2_000_000, 600_000, 1_000)
 valuation = sb.number_input("Valuation today (S$)", 100_000, 2_000_000, int(price), 1_000, key="valuation")
 lease = sb.slider("Remaining lease (years)", 20, 99, 70)
+flat_size = sb.radio("Flat size", ["2-4 room", "5-room or bigger"], horizontal=True,
+                     help="Sets the Family Grant: smaller grant for 5-room or bigger.")
 growth = sb.slider("Price growth per year (%)", -3.0, 6.0, 2.0, 0.5) / 100
 reno_mode = sb.radio("Renovation cost", ["One total", "Itemised"], horizontal=True)
 if reno_mode == "One total":
@@ -93,16 +106,27 @@ if owners == "joint":
         split = income_split
     else:
         split = sb.slider("Your share (%)", 0, 100, 50)
-tenure = sb.slider("Tenure (years)", 5, 30, 25)
+LOAN_TYPES = {"bank": "Bank loan", "hdb": "HDB loan (needs a citizen owner)"}
+loan_type = sb.radio("Loan", list(LOAN_TYPES), format_func=LOAN_TYPES.get, horizontal=True)
+tenure = sb.slider("Tenure (years)", 5, 30, 25,
+                   help="HDB loan: at most 25 years, 65 minus the owners' average age, and lease minus 20.")
+PROXIMITY = {"none": "No", "near": "Within 4 km", "with": "Living with them"}
+proximity = sb.radio("Near parents or children? (Proximity Housing Grant)", list(PROXIMITY),
+                     format_func=PROXIMITY.get, horizontal=True)
 use_max = sb.checkbox("Borrow the maximum allowed", True)
 loan_amount = "max" if use_max else sb.number_input("Loan amount (S$)", 0, 2_000_000, 500_000, 5_000)
 cap_you = sb.number_input("Your CPF into downpayment, cap (S$, 0 = none, blank = max)", value=None, min_value=0)
 cap_partner = sb.number_input("Partner CPF into downpayment, cap (S$)", value=None, min_value=0)
 cpf_you = sb.checkbox("Use your CPF for monthly instalment", True)
 cpf_partner = sb.checkbox("Use partner CPF for monthly instalment", True)
-rate_fixed = sb.slider("Fixed rate (%)", 1.0, 5.0, 2.6, 0.05) / 100
-rate_years = sb.slider("Fixed for (years)", 0, 5, 2)
-rate_float = sb.slider("Rate after fixed period (%)", 1.0, 6.0, 3.0, 0.1) / 100
+hdb = loan_type == "hdb"   # bank rate sliders stay (disabled) so their values survive switching loan type
+rate_fixed = sb.slider("Bank: fixed rate (%)", 1.0, 5.0, 2.6, 0.05, disabled=hdb, key="rate_fixed") / 100
+rate_years = sb.slider("Bank: fixed for (years)", 0, 5, 2, disabled=hdb, key="rate_years")
+rate_float = sb.slider("Bank: rate after fixed period (%)", 1.0, 6.0, 3.0, 0.1, disabled=hdb,
+                       key="rate_float") / 100
+if hdb:
+    sb.caption(f"HDB loan rate: {policy().hdb_loan.rate:.2%}, from the policy file (0.1% above the CPF OA rate). "
+               f"OA above S${policy().hdb_loan.oa_retain:,.0f} per owner must go into the price first.")
 
 sb.header("Stress")
 shock_name = sb.selectbox("Shock", ["No shock"] + [k for k in shock_presets(Scenario(household=household)) if k != "No shock"])
@@ -111,11 +135,11 @@ try:
     scenario = Scenario(
         household=household,
         property=Property(price=price, valuation=valuation, remaining_lease_years=lease, price_growth=growth,
-                          **reno, renovation_contingency_pct=contingency, reno_months=reno_months,
+                          flat_size=flat_size, **reno, renovation_contingency_pct=contingency, reno_months=reno_months,
                           renovation_growth=reno_growth, agent_fee_pct=agent),
         decisions=Decisions(
             purchase_month=purchase_month, owners=owners, payment_split_pct=split, tenure_years=tenure,
-            loan_amount=loan_amount,
+            loan_amount=loan_amount, loan_type=loan_type, proximity=proximity,
             cpf_downpayment_you="max" if cap_you is None else cap_you,
             cpf_downpayment_partner="max" if cap_partner is None else cap_partner,
             cpf_for_monthly_you=cpf_you, cpf_for_monthly_partner=cpf_partner,
@@ -151,6 +175,11 @@ with tabs[0]:
         c[1].metric("Monthly instalment", money(summary.instalment))
         c[2].metric("Upfront total", money(sum(summary.upfront.values())))
         c[3].metric("Min liquid savings (cash + ETF)", f"{summary.min_liquid_months:.1f} months")
+        g = result.plan.grants
+        if g.total:
+            st.caption(f"Grants: Family {money(g.family)}, EHG {money(g.ehg)}, Proximity {money(g.phg)}; "
+                       f"{money(result.plan.grant_used)} used towards the price. Grants are refunded to CPF, "
+                       "with accrued interest, if you sell.")
         st.subheader("Upfront paid by")
         st.dataframe(pd.DataFrame({"source": list(summary.upfront), "amount": list(summary.upfront.values())}),
                      hide_index=True)
@@ -213,15 +242,22 @@ with tabs[3]:
         for label, o, sp in [("solo", "solo", 100), ("joint 100/0", "joint", 100), ("joint 50/50", "joint", 50),
                              ("joint by income", "joint", income_split)]:
             s2 = with_field(with_field(scenario, "decisions.owners", o), "decisions.payment_split_pct", sp)
-            _, _, sm = run(s2, P)
+            r2, _, sm = run(s2, P)
+            absd_paid = sum(o.amount for o in r2.plan.outflows if o.label == "absd") if r2.plan else None
             own.append({"setup": label, "your share %": sp, "rating": sm.rating, "max loan": sm.max_loan,
+                        "ABSD": absd_paid, "grants": sm.upfront["grant"],
                         "cash instalment you": sm.instalment_cash["you"],
                         "cash instalment partner": sm.instalment_cash["partner"],
                         "CPF used you": sm.upfront["cpf_you"], "CPF used partner": sm.upfront["cpf_partner"]})
         st.subheader("Solo vs joint")
         st.dataframe(pd.DataFrame(own), hide_index=True)
-        show("Tenure", "decisions.tenure_years", [15, 20, 25, 30])
-        show("Rate after fixed period", "decisions.rate_float", [0.02, 0.025, 0.03, 0.035, 0.04, 0.045])
+        if any(residency[k] == "citizen" for k in scenario.decisions.owner_keys()):
+            show("Bank vs HDB loan", "decisions.loan_type", ["bank", "hdb"], extra=("upfront_cash", "reasons"))
+        show("Tenure", "decisions.tenure_years", [15, 20, 25, 30], extra=("reasons",))
+        if loan_type == "bank":
+            show("Rate after fixed period", "decisions.rate_float", [0.02, 0.025, 0.03, 0.035, 0.04, 0.045])
+        else:
+            st.info("The HDB loan rate is fixed in the policy file, so there is no rate comparison.")
 
 # ---------------- Risk ----------------
 with tabs[4]:

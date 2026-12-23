@@ -27,7 +27,58 @@ stamp_duty:
     - [1500000, 0.04]
     - [3000000, 0.05]
     - [null, 0.06]
-  absd_pr_first: 0.05
+  absd_pr_first: 0.05   # PR-only owners, first property
+  absd_sc_first: 0.0    # citizen owners, first property; an SC + PR married couple buying jointly
+                        # gets full remission of the PR rate at stamping (IRAS ABSD page)
+
+# HDB loan: https://www.hdb.gov.sg/buying-a-flat/flat-grant-and-loan-eligibility/application-for-an-hdb-flat-eligibility-hfe-letter/housing-loan-options/housing-loan-from-hdb
+# Income ceiling raised from 14,000 for HFE letter applications from 24 Aug 2026 (HDB release, Annex A).
+hdb_loan:
+  rate: 0.026                    # 0.1% above the CPF OA rate; published up to Dec 2026
+  ltv: 0.75                      # since 20 Aug 2024; pro-rated if the lease does not cover the youngest owner to 95
+  max_tenure: 25
+  tenure_age_limit: 65           # tenure <= 65 minus the owners' average age
+  lease_left_after_tenure: 20    # tenure <= remaining lease minus 20 years
+  msr: 0.30
+  assessment_rate_floor: 0.03    # MSR is worked out at max(floor, rate); TDSR does not apply
+  income_ceiling: 16000          # average gross monthly household income
+  oa_retain: 20000               # each owner may keep this much OA; the rest must pay the price before the loan
+  # No 5% minimum cash for resale with an HDB loan: inferred from HDB's payment pages (UNVERIFIED wording).
+
+# CPF housing grants for first-timer resale buyers (couples and families):
+# https://www.hdb.gov.sg/buying-a-flat/flat-grant-and-loan-eligibility/couples-and-families/cpf-housing-grants
+# https://www.hdb.gov.sg/-/media/buying-a-flat/flat-grant-and-loan-eligibility/couples-and-families/enhanced-cpf-housing-grant/EHG-amount-Families.pdf
+# https://www.cpf.gov.sg/member/infohub/educational-resources/a-guide-to-enhanced-cpf-housing-and-proximity-grant
+grants:
+  min_lease_years: 20            # every grant needs more than this remaining lease
+  family_income_ceiling: 16000   # Family Grant (and so EHG); was 14,000 before 24 Aug 2026
+  family_grant:                  # needs at least one citizen owner and an SC or PR partner
+    small_sc_sc: 80000           # 2- to 4-room
+    small_sc_pr: 70000
+    large_sc_sc: 50000           # 5-room or bigger
+    large_sc_pr: 40000
+  ehg_income_ceiling: 9000
+  ehg_bands:                     # [average monthly household income up to, grant]; same for SC/SC and SC/PR
+    - [1500, 120000]
+    - [2000, 110000]
+    - [2500, 105000]
+    - [3000, 95000]
+    - [3500, 90000]
+    - [4000, 80000]
+    - [4500, 70000]
+    - [5000, 65000]
+    - [5500, 55000]
+    - [6000, 50000]
+    - [6500, 40000]
+    - [7000, 30000]
+    - [7500, 25000]
+    - [8000, 20000]
+    - [8500, 10000]
+    - [9000, 5000]
+  # EHG is pro-rated when the lease does not cover the youngest owner to 95. HDB gives no formula; the
+  # simulator reuses cpf.lease_cut_per_year (UNVERIFIED).
+  phg_with: 30000                # Proximity Housing Grant: living with parents or children
+  phg_near: 20000                # living within 4 km of them; not income-tested
 
 # CPF contribution rates: https://www.cpf.gov.sg/employer/employer-obligations/how-much-cpf-contributions-to-pay
 # CPF allocation rates: https://www.cpf.gov.sg/employer/employer-obligations/how-much-cpf-contributions-to-pay  (allocation tables)
