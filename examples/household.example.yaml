@@ -1,0 +1,31 @@
+# Synthetic example household. Copy to private_data/household.yaml and put your real numbers there.
+you:
+  age: 32
+  gross_monthly_income: 9000
+  bonus_months: 2
+  salary_growth: 0.03
+  cpf_oa: 90000
+  cpf_sa: 40000
+  cpf_ma: 35000
+  tax_reliefs_annual: 1000
+  other_monthly_debt: 0
+partner:
+  age: 31
+  gross_monthly_income: 7000
+  bonus_months: 1
+  salary_growth: 0.03
+  cpf_oa: 70000
+  cpf_sa: 30000
+  cpf_ma: 30000
+  tax_reliefs_annual: 1000
+  other_monthly_debt: 0
+cash: 120000
+etf_value: 200000
+etf_return: 0.065
+etf_volatility: 0.15
+etf_sell_fee_pct: 0.001
+monthly_expenses: 3200
+expense_inflation: 0.02
+rent: 3000
+rent_growth: 0.0
+buffer_months: 6

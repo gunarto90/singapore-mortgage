@@ -1,0 +1,150 @@
+import numpy as np
+import pytest
+
+from engine.household import Decisions, IncomeShock, Property, Scenario, Shocks
+from engine.loan import instalment
+from engine.market import deterministic
+from engine.simulate import simulate
+
+FLOW_IN = ["income_net", "cpf_contrib", "etf_gain", "cpf_interest", "property_gain"]
+FLOW_OUT = ["rent", "expenses", "debt", "running", "loan_interest", "costs", "sell_fees"]
+
+
+def run(household, policy, shocks=None, prop=None, **decisions):
+    s = Scenario(household=household, property=prop or Property(),
+                 decisions=Decisions(**decisions), shocks=shocks or Shocks())
+    return simulate(s, policy, deterministic(s))
+
+
+def _poor(household):
+    poor = household.model_copy(update={"cash": 10_000, "etf_value": 0})
+    return poor.model_copy(update={"you": poor.you.model_copy(update={"cpf_oa": 0}),
+                                   "partner": poor.partner.model_copy(update={"cpf_oa": 0})})
+
+
+def _crisis():
+    return Shocks(market_crash_pct=0.35, market_crash_month=5,
+                  income=[IncomeShock(person="you", factor=0, start_month=6, months=24)])
+
+
+CONSERVATION_CASES = {
+    "buy-month-6": lambda h: (h, {}, dict(purchase_month=6)),
+    "buy-with-cov": lambda h: (h, dict(prop=Property(price=800_000, valuation=760_000)), dict(purchase_month=0)),
+    "crash-and-job-loss": lambda h: (h, dict(shocks=_crisis()), dict(purchase_month=6)),
+    "solo-owner": lambda h: (h, {}, dict(purchase_month=0, owners="solo")),
+    "keep-renting": lambda h: (h, {}, dict(purchase_month=None)),
+    "insolvent": lambda h: (_poor(h), {}, dict(purchase_month=0)),
+    "forced-sale": lambda h: (h.model_copy(update={"monthly_expenses": 20_000}), {}, dict(purchase_month=None)),
+}
+
+
+@pytest.mark.parametrize("case", CONSERVATION_CASES.values(), ids=CONSERVATION_CASES.keys())
+def test_conservation_every_month(household, policy, case):
+    hh, kwargs, decisions = case(household)
+    f = run(hh, policy, **kwargs, **decisions).frame
+    start = hh.cash + hh.etf_value + sum(
+        getattr(hh.person(k), a) for k in ("you", "partner") for a in ("cpf_oa", "cpf_sa", "cpf_ma"))
+    prev = np.concatenate([[start], f["net_worth"].to_numpy()[:-1]])
+    delta = f["net_worth"].to_numpy() - prev
+    explained = f[FLOW_IN].sum(axis=1).to_numpy() - f[FLOW_OUT].sum(axis=1).to_numpy()
+    np.testing.assert_allclose(delta, explained, atol=1e-4)
+
+
+def test_baseline_and_purchase_identical_before_purchase(household, policy):
+    buy = run(household, policy, purchase_month=12).frame
+    rent = run(household, policy, purchase_month=None).frame
+    cols = ["cash", "etf", "oa_you", "oa_partner", "net_worth"]
+    np.testing.assert_allclose(buy.loc[:11, cols].to_numpy(), rent.loc[:11, cols].to_numpy())
+    assert not np.allclose(buy.loc[12, "cash"] + buy.loc[12, "etf"], rent.loc[12, "cash"] + rent.loc[12, "etf"])
+
+
+def test_rent_until_move_in_and_instalment_from_key_collection(household, policy):
+    r = run(household, policy, purchase_month=0)
+    f = r.frame
+    assert r.feasible
+    assert list(f.loc[0:3, "rent"] > 0) == [True, True, True, False]      # move in at month 3
+    assert list(f.loc[0:2, "instalment"] > 0) == [False, True, True]       # keys at month 1
+    assert f.loc[1, "instalment"] == pytest.approx(instalment(450_000, 0.026, 300))
+    assert "purchase" in f.loc[0, "events"]
+
+
+def test_cpf_pays_instalment_by_split(household, policy):
+    f = run(household, policy, purchase_month=0, payment_split_pct=50).frame
+    row = f.loc[2]
+    assert row["instalment_cpf"] == pytest.approx(row["instalment"])  # both OAs cover their half
+    f2 = run(household, policy, purchase_month=0, cpf_for_monthly_you=False,
+             cpf_for_monthly_partner=False).frame
+    assert f2.loc[2, "instalment_cpf"] == 0
+    assert f2.loc[2, "instalment_cash"] == pytest.approx(f2.loc[2, "instalment"])
+
+
+def test_solo_never_uses_partner_cpf(household, policy):
+    f = run(household, policy, purchase_month=0, owners="solo").frame
+    assert (f["cpf_used_partner"] == 0).all()
+    assert f["cpf_used_you"].iloc[-1] > 0
+
+
+def test_cpf_downpayment_cap_respected(household, policy):
+    f = run(household, policy, purchase_month=0, cpf_downpayment_you=10_000,
+            cpf_downpayment_partner=0, cpf_for_monthly_you=False, cpf_for_monthly_partner=False).frame
+    assert f.loc[0, "cpf_used_you"] == pytest.approx(10_000)
+    assert f.loc[0, "cpf_used_partner"] == 0
+
+
+def test_loan_above_max_is_infeasible_and_keeps_renting(household, policy):
+    r = run(household, policy, purchase_month=0, loan_amount=900_000)
+    assert not r.feasible
+    assert "LTV limit" in r.reasons[0]
+    assert (r.frame["rent"] > 0).all()
+    assert (r.frame["loan_balance"] == 0).all()
+
+
+def test_too_little_money_is_infeasible(household, policy):
+    poor = household.model_copy(update={"cash": 10_000, "etf_value": 0})
+    poor = poor.model_copy(update={"you": poor.you.model_copy(update={"cpf_oa": 0}),
+                                   "partner": poor.partner.model_copy(update={"cpf_oa": 0})})
+    r = run(poor, policy, purchase_month=0)
+    assert not r.feasible
+    assert any("below the cash buffer" in x for x in r.reasons)
+    assert "insolvent" in r.frame.loc[0, "events"]
+
+
+def test_income_shock_reduces_take_home(household, policy):
+    base = run(household, policy, purchase_month=None).frame
+    shocked = run(household, policy, purchase_month=None,
+                  shocks=Shocks(income=[IncomeShock(person="you", factor=0, start_month=3, months=6)])).frame
+    assert shocked.loc[3, "take_home"] < base.loc[3, "take_home"]
+    assert shocked.loc[9, "take_home"] == pytest.approx(base.loc[9, "take_home"])
+
+
+def test_market_crash_hits_etf(household, policy):
+    crash = run(household, policy, purchase_month=None, shocks=Shocks(market_crash_pct=0.35, market_crash_month=0))
+    base = run(household, policy, purchase_month=None)
+    monthly = (1 + household.etf_return) ** (1 / 12) - 1
+    lost = base.frame.loc[0, "etf"] - crash.frame.loc[0, "etf"]
+    assert lost == pytest.approx(0.35 * household.etf_value * (1 + monthly))
+    assert "market_crash" in crash.frame.loc[0, "events"]
+
+
+def test_loan_paid_off_by_end_of_tenure(household, policy):
+    f = run(household, policy, purchase_month=0, tenure_years=20).frame
+    assert f.loc[1 + 20 * 12 - 1, "loan_balance"] == 0
+    assert f.loc[1 + 20 * 12, "instalment"] == 0
+
+
+def test_upfront_sources_add_up_to_purchase_outflows(household, policy):
+    r = run(household, policy, purchase_month=0)
+    total_outflows = sum(o.amount for o in r.plan.outflows)
+    assert sum(r.upfront.values()) == pytest.approx(total_outflows)
+    assert r.upfront["cpf_you"] > 0 and r.upfront["cpf_partner"] > 0
+
+
+def test_etf_sales_during_move_in_overlap_are_not_forced(household, policy):
+    f = run(household, policy, purchase_month=0).frame
+    assert not f.loc[0:2, "events"].str.contains("forced_sale").any()
+
+
+def test_forced_sale_when_spending_exceeds_income(household, policy):
+    broke = household.model_copy(update={"monthly_expenses": 20_000})
+    f = run(broke, policy, purchase_month=None).frame
+    assert "forced_sale" in f.loc[0, "events"]

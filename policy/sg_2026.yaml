@@ -1,0 +1,80 @@
+# Singapore rules used by the simulator. Thresholds and tables only; rule logic lives in engine/.
+# Re-check every value against the source URL before relying on results, then update checked_on.
+checked_on: 2026-12-23
+
+# MAS: https://www.mas.gov.sg/regulation/explainers/new-housing-loans/loan-tenure-and-loan-to-value-limits
+# MAS: https://www.mas.gov.sg/regulation/explainers/new-housing-loans
+loan:
+  ltv_high: 0.75                 # first housing loan, no outstanding loans
+  ltv_low: 0.55                  # if tenure > 25y (HDB flat) or age + tenure > 65
+  min_cash_high: 0.05            # minimum cash downpayment at ltv_high
+  min_cash_low: 0.10             # minimum cash downpayment at ltv_low
+  ltv_high_max_tenure: 25        # HDB flats (30 for private property)
+  ltv_high_max_age_plus_tenure: 65
+  max_tenure: 30                 # bank loan on an HDB flat
+  msr: 0.30                      # mortgage servicing ratio (HDB flats)
+  tdsr: 0.55                     # total debt servicing ratio
+  stress_rate: 0.04              # medium-term rate used for MSR/TDSR
+  variable_income_haircut: 0.30  # bonuses counted at 70% for MSR/TDSR
+
+# IRAS BSD: https://www.iras.gov.sg/taxes/stamp-duty/for-property/buying-or-acquiring-property/buyer's-stamp-duty-(bsd)
+# IRAS ABSD: https://www.iras.gov.sg/taxes/stamp-duty/for-property/buying-or-acquiring-property/additional-buyer's-stamp-duty-(absd)
+stamp_duty:
+  bsd_tiers:            # [upper bound of the tier (null = no bound), rate]
+    - [180000, 0.01]
+    - [360000, 0.02]
+    - [1000000, 0.03]
+    - [1500000, 0.04]
+    - [3000000, 0.05]
+    - [null, 0.06]
+  absd_pr_first: 0.05
+
+# CPF contribution rates: https://www.cpf.gov.sg/employer/employer-obligations/how-much-cpf-contributions-to-pay
+# CPF allocation rates: https://www.cpf.gov.sg/employer/employer-obligations/how-much-cpf-contributions-to-pay  (allocation tables)
+# CPF housing usage and lease rule: https://www.cpf.gov.sg/member/home-ownership/using-your-cpf-to-buy-a-home
+cpf:
+  ow_ceiling_monthly: 8000
+  annual_salary_ceiling: 102000
+  oa_rate: 0.025
+  sa_rate: 0.04          # SA before 55; used for the 55+ retirement balance too (simplification)
+  ma_rate: 0.04
+  accrued_interest_rate: 0.025  # equals the OA rate; not stated on a fetched CPF page (unverified)
+  min_lease_years: 20    # below this, no CPF can be used
+  lease_cover_age: 95    # full CPF use if the lease covers the youngest owner to this age
+  # CPF use falls by this share of the Valuation Limit for each year the lease falls short of age 95.
+  # UNVERIFIED: inferred from CPF/MND examples (lease to age 90 -> 90%, to age 80 -> 70%); CPF publishes no formula.
+  lease_cut_per_year: 0.02
+  cpf_change_age: 55     # CPF Retirement Account forms at 55 (not modelled; used for a warning only)
+  age_bands:             # "35 and below", "above 35 to 45", ...: max_age inclusive; every rate is a fraction of wage; oa + sa + ma == total
+    - {max_age: 35,  employee: 0.20,  total: 0.37,  oa: 0.23,  sa: 0.06,  ma: 0.08}
+    - {max_age: 45,  employee: 0.20,  total: 0.37,  oa: 0.21,  sa: 0.07,  ma: 0.09}
+    - {max_age: 50,  employee: 0.20,  total: 0.37,  oa: 0.19,  sa: 0.08,  ma: 0.10}
+    - {max_age: 55,  employee: 0.20,  total: 0.37,  oa: 0.15,  sa: 0.115, ma: 0.105}
+    - {max_age: 60,  employee: 0.18,  total: 0.34,  oa: 0.12,  sa: 0.115, ma: 0.105}
+    - {max_age: 65,  employee: 0.125, total: 0.25,  oa: 0.035, sa: 0.11,  ma: 0.105}
+    - {max_age: 70,  employee: 0.075, total: 0.165, oa: 0.01,  sa: 0.05,  ma: 0.105}
+    - {max_age: 200, employee: 0.05,  total: 0.125, oa: 0.01,  sa: 0.01,  ma: 0.105}
+
+# IRAS resident tax rates: https://www.iras.gov.sg/taxes/individual-income-tax/basics-of-individual-income-tax/tax-residency-and-tax-rates/individual-income-tax-rates
+income_tax:
+  brackets:             # [upper bound of chargeable income (null = no bound), marginal rate]
+    - [20000, 0.0]
+    - [30000, 0.02]
+    - [40000, 0.035]
+    - [80000, 0.07]
+    - [120000, 0.115]
+    - [160000, 0.15]
+    - [200000, 0.18]
+    - [240000, 0.19]
+    - [280000, 0.195]
+    - [320000, 0.20]
+    - [500000, 0.22]
+    - [1000000, 0.23]
+    - [null, 0.24]
+
+# HDB resale fees: https://www.hdb.gov.sg/residential/buying-a-flat/buying-procedure-for-resale-flats
+fees:
+  option_fee: 1000
+  exercise_fee: 4000
+  hdb_fees: 500          # resale application + request for value + admin (estimate)
+  moving: 1500           # estimate
