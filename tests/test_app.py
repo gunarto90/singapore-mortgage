@@ -2,6 +2,8 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+from engine.household import load_household
+
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "household.example.yaml"
 
@@ -131,6 +133,40 @@ def test_foreign_partner_as_joint_owner_is_not_feasible():
     _by_label(at.sidebar.selectbox, "Partner: residency").set_value("foreigner").run()
     assert not at.exception
     assert any("foreigner cannot own" in e.value for e in at.error)
+
+
+def test_first_run_offers_profile_setup_and_save_is_used_next_time(tmp_path, monkeypatch):
+    profile = tmp_path / "private_data" / "household.yaml"   # nothing saved yet
+    monkeypatch.setenv("HDB_HOUSEHOLD", str(profile))
+    at = _fresh()
+    assert any("made-up example numbers" in i.value for i in at.info)
+    _by_label(at.button, "Set up your profile").click().run()
+    assert at.title[0].value == "Your profile"
+    at.number_input(key="pf_you_age").set_value(40)
+    at.number_input(key="pf_cash").set_value(55_555)
+    at.selectbox(key="pf_partner_residency").set_value("pr")
+    _by_label(at.button, "Save profile").click().run()
+    assert not at.exception
+    saved = load_household(profile)
+    assert (saved.you.age, saved.cash, saved.partner.residency) == (40, 55_555, "pr")
+    assert saved.partner.gross_monthly_income == 7000            # untouched fields keep the example values
+    assert at.title[0].value == "Resale HDB purchase simulator"  # back to the simulator
+    assert _by_label(at.sidebar.selectbox, "Partner: residency").value == "pr"
+    # a new session (restart) loads the saved profile, with no first-run banner
+    again = _fresh()
+    assert not any("made-up example numbers" in i.value for i in again.info)
+    assert any("saved profile" in c.value for c in again.sidebar.caption)
+
+
+def test_profile_cancel_returns_without_saving(tmp_path, monkeypatch):
+    profile = tmp_path / "household.yaml"
+    monkeypatch.setenv("HDB_HOUSEHOLD", str(profile))
+    at = _fresh()
+    _by_label(at.sidebar.button, "Set up your profile").click().run()
+    _by_label(at.button, "Cancel").click().run()
+    assert not at.exception
+    assert not profile.exists()
+    assert at.title[0].value == "Resale HDB purchase simulator"
 
 
 def test_bad_household_yaml_shows_error_not_traceback(tmp_path, monkeypatch):

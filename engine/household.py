@@ -174,3 +174,14 @@ class Scenario(Input):
 def load_household(path: Path | str) -> Household:
     with open(path) as f:
         return Household.model_validate(yaml.safe_load(f))
+
+
+PROFILE_HEADER = ("# Your household profile, saved from the app. It stays on this computer: private_data/ is\n"
+                  "# git-ignored. Edit it here or with 'Edit your profile' in the app.\n")
+
+
+def save_household(household: Household, path: Path | str) -> None:
+    """Write the household as YAML that load_household reads back unchanged; creates the folder."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(PROFILE_HEADER + yaml.safe_dump(household.model_dump(), sort_keys=False))

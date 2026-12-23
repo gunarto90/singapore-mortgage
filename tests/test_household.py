@@ -1,9 +1,10 @@
 import math
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from engine.household import Decisions, IncomeShock, Person, Property, Scenario
+from engine.household import Decisions, IncomeShock, Person, Property, Scenario, load_household, save_household
 
 
 def test_example_household_loads(household):
@@ -95,3 +96,18 @@ def test_new_choices_have_defaults():
     assert Property().flat_size == "2-4 room"
     d = Decisions()
     assert (d.loan_type, d.proximity) == ("bank", "none")
+
+
+def test_saved_household_loads_back_unchanged(household, tmp_path):
+    changed = household.model_copy(update={"cash": 12_345, "you": household.you.model_copy(update={"age": 40})})
+    path = tmp_path / "private_data" / "household.yaml"   # folder does not exist yet
+    save_household(changed, path)
+    assert load_household(path) == changed
+    assert path.read_text().startswith("# ")   # explains what the file is
+
+
+def test_profile_file_is_git_ignored():
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    ignored = subprocess.run(["git", "check-ignore", "-q", "private_data/household.yaml"], cwd=root)
+    assert ignored.returncode == 0

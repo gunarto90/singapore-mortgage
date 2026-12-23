@@ -9,7 +9,9 @@ import plotly.express as px
 import streamlit as st
 import yaml
 
-from engine.household import DEFAULT_RENOVATION, Decisions, Property, Scenario, load_household
+from engine.household import (
+    DEFAULT_RENOVATION, Decisions, Household, Person, Property, Scenario, load_household, save_household,
+)
 from engine.montecarlo import run_monte_carlo
 from engine.policy import DEFAULT_POLICY_PATH, load_policy
 from engine.rating import milestones
@@ -56,24 +58,102 @@ def calendar_year(months):
     return TODAY.year + (TODAY.month - 1 + months) / 12
 
 
-# ---------------- Sidebar: inputs ----------------
-sb = st.sidebar
+# ---------------- Profile: who you are (saved to a file, so it survives restarts) ----------------
 override = os.environ.get("HDB_HOUSEHOLD")
-source = Path(override) if override else (PRIVATE if PRIVATE.exists() else EXAMPLE)
-shown = source.name if override else source.relative_to(ROOT)
-if source == EXAMPLE:
-    sb.caption(f"Ages, incomes, CPF, savings, rent and expenses come from `{shown}`: **made-up example numbers**. "
-               "To use your own, copy it to `private_data/household.yaml` (never committed) and edit it.")
-else:
-    sb.caption(f"Ages, incomes, CPF, savings, rent and expenses come from `{shown}`.")
+PROFILE = Path(override) if override else PRIVATE   # where "Save profile" writes
+has_profile = PROFILE.exists()
+source = PROFILE if has_profile else EXAMPLE
 try:
     household = load_household(source)
 except (ValueError, yaml.YAMLError, OSError) as e:
     st.error(f"Could not load {source}: {e}")
     st.stop()
 
-sb.header("Buyers")
+
+def profile_form(start: Household) -> None:
+    """Edit everything about the household that is not a what-if, and save it to PROFILE."""
+    st.title("Your profile")
+    st.caption(f"Saved to `{PROFILE.name if override else PROFILE.relative_to(ROOT)}` on this computer only "
+               "(git-ignored). Gross amounts, before CPF and tax. The sidebar stays for what-ifs.")
+    with st.form("profile"):
+        people = {}
+        for key, col in zip(("you", "partner"), st.columns(2)):
+            p = start.person(key)
+            with col:
+                st.subheader("You" if key == "you" else "Partner")
+                people[key] = dict(
+                    residency=st.selectbox("Residency", list(RESIDENCY), index=list(RESIDENCY).index(p.residency),
+                                           format_func=RESIDENCY.get, key=f"pf_{key}_residency"),
+                    age=st.number_input("Age", 21, 100, int(p.age), key=f"pf_{key}_age"),
+                    gross_monthly_income=st.number_input("Monthly salary (S$)", 0, 200_000,
+                                                         int(p.gross_monthly_income), 500, key=f"pf_{key}_income"),
+                    bonus_months=st.number_input("Bonus (months of salary a year)", 0.0, 24.0,
+                                                 float(p.bonus_months), 0.5, key=f"pf_{key}_bonus"),
+                    salary_growth=st.number_input("Pay rise per year (%)", -10.0, 20.0, p.salary_growth * 100,
+                                                  0.5, key=f"pf_{key}_growth") / 100,
+                    cpf_oa=st.number_input("CPF Ordinary Account (S$)", 0, 2_000_000, int(p.cpf_oa), 1_000,
+                                           key=f"pf_{key}_oa"),
+                    cpf_sa=st.number_input("CPF Special Account (S$)", 0, 2_000_000, int(p.cpf_sa), 1_000,
+                                           key=f"pf_{key}_sa"),
+                    cpf_ma=st.number_input("CPF MediSave (S$)", 0, 2_000_000, int(p.cpf_ma), 1_000,
+                                           key=f"pf_{key}_ma"),
+                    tax_reliefs_annual=st.number_input("Income tax reliefs per year (S$)", 0, 200_000,
+                                                       int(p.tax_reliefs_annual), 500, key=f"pf_{key}_reliefs"),
+                    other_monthly_debt=st.number_input("Other loan repayments per month (S$)", 0, 100_000,
+                                                       int(p.other_monthly_debt), 100, key=f"pf_{key}_debt"),
+                )
+        st.subheader("Household")
+        c = st.columns(3)
+        money_in = dict(
+            cash=c[0].number_input("Cash savings (S$)", 0, 10_000_000, int(start.cash), 1_000, key="pf_cash"),
+            etf_value=c[1].number_input("ETF investments (S$)", 0, 10_000_000, int(start.etf_value), 1_000,
+                                        key="pf_etf"),
+            monthly_expenses=c[2].number_input("Living costs per month, excl. rent (S$)", 0, 100_000,
+                                               int(start.monthly_expenses), 100, key="pf_expenses"),
+            rent=c[0].number_input("Rent per month now (S$)", 0, 50_000, int(start.rent), 100, key="pf_rent"),
+            buffer_months=c[1].number_input("Cash buffer to keep (months of spending)", 0.0, 36.0,
+                                            float(start.buffer_months), 1.0, key="pf_buffer"),
+            etf_return=c[2].number_input("Expected ETF return per year (%)", -10.0, 20.0, start.etf_return * 100,
+                                         0.5, key="pf_etf_return") / 100,
+        )
+        saved = st.form_submit_button("Save profile", type="primary")
+    if st.button("Cancel"):
+        st.session_state["edit_profile"] = False
+        st.rerun()
+    if saved:
+        try:
+            new = start.model_copy(update={**money_in, **{k: Person(**v) for k, v in people.items()}})
+            new = Household.model_validate(new.model_dump())
+        except ValueError as e:
+            st.error(f"Not saved: {e}")
+            return
+        save_household(new, PROFILE)
+        st.session_state["edit_profile"] = False
+        for k in ("residency_you", "residency_partner"):   # let the sidebar pick up the saved residency
+            st.session_state.pop(k, None)
+        st.rerun()
+
+
 RESIDENCY = {"citizen": "Singapore citizen", "pr": "Singapore PR", "foreigner": "Foreigner"}
+if st.session_state.get("edit_profile"):
+    profile_form(household)
+    st.stop()
+
+# ---------------- Sidebar: inputs ----------------
+sb = st.sidebar
+if has_profile:
+    sb.caption(f"Using your saved profile (`{PROFILE.name}`).")
+else:
+    st.info("You are looking at **made-up example numbers**. Set up your profile once (ages, pay, CPF, "
+            "savings, rent) and the app will use it every time.")
+    if st.button("Set up your profile", type="primary"):
+        st.session_state["edit_profile"] = True
+        st.rerun()
+if sb.button("Edit your profile" if has_profile else "Set up your profile", key="edit_profile_button"):
+    st.session_state["edit_profile"] = True
+    st.rerun()
+
+sb.header("Buyers")
 residency = {}
 for key, label in (("you", "You"), ("partner", "Partner")):
     current = household.person(key).residency
