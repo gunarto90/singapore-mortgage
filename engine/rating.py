@@ -41,6 +41,29 @@ class Summary:
         return row
 
 
+def cpf_breakdown(result: SimResult, scenario: Scenario) -> dict[str, dict[str, float]]:
+    """Per person: CPF used upfront (downpayment, stamp duty, legal fees), housing grant, and the instalment
+    split between CPF and cash (first month and over the whole simulation)."""
+    f = result.frame
+    plan = result.plan
+    loan_rows = f[f["instalment"] > 0]
+    out = {}
+    for k in PEOPLE:
+        share = scenario.decisions.share(k)
+        cpf = f[f"instalment_cpf_{k}"]
+        out[k] = {
+            "upfront": result.upfront.get(f"cpf_{k}", 0.0),
+            "grant": plan.grant_by.get(k, 0.0) if plan else 0.0,
+            "instalment_first_month": float(loan_rows[f"instalment_cpf_{k}"].iloc[0]) if len(loan_rows) else 0.0,
+            "instalment_cash_first_month": (float(loan_rows["instalment"].iloc[0] * share
+                                                  - loan_rows[f"instalment_cpf_{k}"].iloc[0])
+                                            if len(loan_rows) else 0.0),
+            "instalments_total": float(cpf.sum()),
+            "instalments_cash_total": float((f["instalment"] * share - cpf).sum()),
+        }
+    return out
+
+
 def milestones(scenario: Scenario) -> dict[str, int]:
     """Label -> month index for years 5/10/20 and your ages 55/65, if inside the horizon."""
     last = scenario.horizon_months() - 1

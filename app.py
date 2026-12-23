@@ -10,11 +10,11 @@ import streamlit as st
 import yaml
 
 from engine.household import (
-    DEFAULT_RENOVATION, Decisions, Household, Person, Property, Scenario, load_household, save_household,
+    PEOPLE, DEFAULT_RENOVATION, Decisions, Household, Person, Property, Scenario, load_household, save_household,
 )
 from engine.montecarlo import run_monte_carlo
 from engine.policy import DEFAULT_POLICY_PATH, load_policy
-from engine.rating import milestones
+from engine.rating import cpf_breakdown, milestones
 from engine.scenarios import earliest, run, shock_presets, shock_table, sweep, with_field
 
 ROOT = Path(__file__).resolve().parent
@@ -330,9 +330,15 @@ with tabs[0]:
                    "grant": "Housing grants"}
         st.dataframe(pd.DataFrame({"Source": [SOURCES.get(k, k) for k in summary.upfront],
                                    "Amount": [money(v) for v in summary.upfront.values()]}), hide_index=True)
-        st.subheader("Instalment paid in cash, first month")
-        st.dataframe(pd.DataFrame({"You": [money(summary.instalment_cash["you"])],
-                                   "Partner": [money(summary.instalment_cash["partner"])]}), hide_index=True)
+        cpf_parts = cpf_breakdown(result, scenario)
+        st.subheader("First month's instalment")
+        st.dataframe(pd.DataFrame({
+            "": ["From CPF", "From cash"],
+            "You": [money(cpf_parts["you"]["instalment_first_month"]),
+                    money(cpf_parts["you"]["instalment_cash_first_month"])],
+            "Partner": [money(cpf_parts["partner"]["instalment_first_month"]),
+                        money(cpf_parts["partner"]["instalment_cash_first_month"])],
+        }), hide_index=True)
     st.subheader("Net worth: buying vs keep renting")
     st.caption(f"{END_NOTE} Property value starts at the price paid (including any COV).")
     worth = pd.DataFrame({"If you buy": summary.net_worth, "Better off than renting by": summary.net_worth_vs_rent,
@@ -359,6 +365,30 @@ with tabs[1]:
 
 # ---------------- CPF ----------------
 with tabs[2]:
+    if result.plan:
+        parts = cpf_breakdown(result, scenario)
+        rows = {
+            "Upfront: downpayment, stamp duty, legal fees": "upfront",
+            "Housing grants (paid into CPF, counted as CPF used)": "grant",
+            "Monthly instalment, first month": "instalment_first_month",
+            f"All instalments from CPF, to {END}": "instalments_total",
+            f"All instalments from cash, to {END} (for comparison)": "instalments_cash_total",
+        }
+        st.subheader("What your CPF pays for")
+        st.dataframe(pd.DataFrame({"": list(rows),
+                                   "You": [money(parts["you"][v]) for v in rows.values()],
+                                   "Partner": [money(parts["partner"][v]) for v in rows.values()]}),
+                     hide_index=True)
+        st.subheader("CPF used so far, by purpose")
+        start = f["month"] >= result.plan.purchase_month
+        by_purpose = pd.DataFrame({
+            "year": f["year"],
+            "Upfront (own CPF)": start * sum(parts[k]["upfront"] for k in PEOPLE),
+            "Grants": start * sum(parts[k]["grant"] for k in PEOPLE),
+            "Monthly instalments": (f["instalment_cpf_you"] + f["instalment_cpf_partner"]).cumsum(),
+        })
+        st.plotly_chart(px.area(by_purpose, x="year", y=list(by_purpose.columns[1:]),
+                                labels={"value": "S$ (both of you)", "variable": "", **YEAR}))
     st.subheader("CPF Ordinary Account balance")
     oa = pd.DataFrame({"year": f["year"], "You": f["oa_you"], "Partner": f["oa_partner"]})
     st.plotly_chart(px.line(oa, x="year", y=["You", "Partner"], labels={"value": "S$", "variable": "", **YEAR}))

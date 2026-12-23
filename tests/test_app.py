@@ -111,6 +111,18 @@ def test_net_worth_rows_are_labelled_in_years_from_today():
     assert not any("_" in c for c in timing.columns)   # no raw field names
 
 
+def test_cpf_split_between_upfront_and_monthly_instalments():
+    at = _fresh()
+    assert not at.exception
+    first = next(d.value for d in at.dataframe if list(d.value.get("", [])) == ["From CPF", "From cash"])
+    assert first["You"].iloc[0].startswith("S$")
+    pays = next(d.value for d in at.dataframe
+                if "" in d.value.columns and any("Upfront" in str(r) for r in d.value[""])).set_index("")
+    assert pays.loc["Upfront: downpayment, stamp duty, legal fees", "You"] != "S$0"   # example: CPF pays upfront
+    assert pays.loc["Monthly instalment, first month", "You"] != "S$0"
+    assert any(s.value == "CPF used so far, by purpose" for s in at.subheader)
+
+
 def test_bank_rate_survives_switching_to_hdb_loan_and_back():
     at = _fresh()
     _by_label(at.sidebar.slider, "Bank: rate after fixed period (%)").set_value(4.5).run()
