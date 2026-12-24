@@ -24,6 +24,7 @@ class Person(Input):
     gross_monthly_income: float = Field(ge=0)
     bonus_months: float = Field(default=0, ge=0)
     salary_growth: float = 0.03
+    income_starts_month: int = Field(default=0, ge=0)   # what if: no pay before this month (0 = working now)
     cpf_oa: float = Field(default=0, ge=0)
     cpf_sa: float = Field(default=0, ge=0)
     cpf_ma: float = Field(default=0, ge=0)

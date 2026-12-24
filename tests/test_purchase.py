@@ -289,3 +289,32 @@ def test_hdb_loan_tenure_over_25_years_is_not_allowed(household, policy):
     plan = plan_purchase(scenario(_citizens(household), purchase_month=0, loan_type="hdb", tenure_years=30),
                          policy)
     assert not plan.loan_ok and "25 years" in plan.reasons[0]
+
+
+def test_no_income_before_the_person_starts_working(make_person):
+    p = make_person(gross_monthly_income=10_000, salary_growth=0.05, income_starts_month=12)
+    assert income_at(p, 11) == 0
+    assert income_at(p, 12) == pytest.approx(10_500)   # raises still count from today
+
+
+def _partner_starts(hh, month):
+    return hh.model_copy(update={"partner": hh.partner.model_copy(update={"income_starts_month": month})})
+
+
+def test_buying_before_the_partner_starts_work_is_assessed_on_one_income(household, policy):
+    hh = _citizens(household)                          # 4,000 + 2,000 a month
+    now = plan_purchase(scenario(hh, purchase_month=0, loan_type="hdb"), policy)
+    later = plan_purchase(scenario(_partner_starts(hh, 12), purchase_month=0, loan_type="hdb"), policy)
+    assert now.max_loan.binding == later.max_loan.binding == "MSR"
+    assert later.max_loan.amount == pytest.approx(now.max_loan.amount * 4 / 6)   # MSR on 4,000 instead of 6,000
+    assert (now.grants.ehg, later.grants.ehg) == (50_000, 80_000)                # EHG assessed on 4,000
+    assert any("Your partner starts working 12 months after the purchase" in w for w in later.warnings)
+    assert not any("starts working" in w for w in now.warnings)
+
+
+def test_buying_after_the_partner_starts_work_is_unchanged(household, policy):
+    hh = _citizens(household)
+    now = plan_purchase(scenario(hh, purchase_month=12, loan_type="hdb"), policy)
+    later = plan_purchase(scenario(_partner_starts(hh, 12), purchase_month=12, loan_type="hdb"), policy)
+    assert later.max_loan.amount == pytest.approx(now.max_loan.amount)
+    assert later.grants == now.grants and later.warnings == now.warnings

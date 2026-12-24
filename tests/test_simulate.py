@@ -129,6 +129,17 @@ def test_income_shock_reduces_take_home(household, policy):
     assert shocked.loc[9, "take_home"] == pytest.approx(base.loc[9, "take_home"])
 
 
+def test_no_pay_or_cpf_contributions_before_the_partner_starts_work(household, policy):
+    later = household.model_copy(update={"partner": household.partner.model_copy(update={"income_starts_month": 6})})
+    base = run(household, policy, purchase_month=None).frame
+    f = run(later, policy, purchase_month=None).frame
+    you_only = run(household.model_copy(update={"partner": household.partner.model_copy(
+        update={"gross_monthly_income": 0})}), policy, purchase_month=None).frame
+    assert f.loc[3, "take_home"] == pytest.approx(you_only.loc[3, "take_home"])
+    assert f.loc[3, "cpf_contrib"] == pytest.approx(you_only.loc[3, "cpf_contrib"])
+    assert f.loc[12, "take_home"] == pytest.approx(base.loc[12, "take_home"])
+
+
 def test_market_crash_hits_etf(household, policy):
     crash = run(household, policy, purchase_month=None, shocks=Shocks(market_crash_pct=0.35, market_crash_month=0))
     base = run(household, policy, purchase_month=None)

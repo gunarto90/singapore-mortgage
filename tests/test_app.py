@@ -1,11 +1,20 @@
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from engine.household import load_household
 
 APP = str(Path(__file__).resolve().parent.parent / "app.py")
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "household.example.yaml"
+
+
+@pytest.fixture(autouse=True)
+def example_profile(tmp_path, monkeypatch):
+    """Every app test runs on a copy of the synthetic example, never on a profile saved in private_data/."""
+    profile = tmp_path / "example_profile.yaml"
+    profile.write_text(EXAMPLE.read_text())
+    monkeypatch.setenv("HDB_HOUSEHOLD", str(profile))
 
 
 def test_app_renders_with_example_household():
@@ -106,7 +115,7 @@ def test_net_worth_rows_are_labelled_in_years_from_today():
     notes = [row.split(" (", 1)[1] for row in worth.index]
     assert notes == ["in 5 years)", "in 10 years)", "in 20 years)", "you turn 55)", "you turn 65)"]
     assert all(row[:3].isalpha() and row[4:8].isdigit() for row in worth.index)   # e.g. "Nov 2031 (...)"
-    timing = next(d.value for d in at.dataframe if "Buy in" in d.value.columns)
+    timing = next(d.value for d in at.dataframe if "Buy in" in d.value.columns and "Loan" in d.value.columns)
     assert any(c.startswith("Net worth in ") for c in timing.columns)
     assert not any("_" in c for c in timing.columns)   # no raw field names
 
@@ -197,3 +206,63 @@ def test_compare_tab_survives_short_horizon(tmp_path, monkeypatch):
     monkeypatch.setenv("HDB_HOUSEHOLD", str(short))
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception
+
+
+def test_plan_page_answers_the_four_questions():
+    at = _fresh()
+    assert not at.exception
+    assert [t.label for t in at.tabs][:2] == ["Your plan", "Details"]
+    heads = [s.value for s in at.subheader]
+    assert heads[:6] == ["What the flat costs",
+                         "Monthly instalment",
+                         "1. When should you buy?",
+                         "2. Can you afford a pricier flat, or should you look cheaper?",
+                         f"3. How much money do you need by {heads[4].split('by ', 1)[1]}",
+                         "4. How much is left after buying?"]
+    pays = next(d.value for d in at.dataframe if "Whole loan" in d.value.columns).set_index("")
+    assert list(pays.index) == ["From your CPF OA", "From your partner's CPF OA", "From cash", "Total"]
+    assert pays.loc["From your CPF OA", "First month"] == pays.loc["From your partner's CPF OA", "First month"]
+    have = next(d.value for d in at.dataframe if "Used for the purchase" in d.value.columns).set_index("")
+    assert list(have.index) == ["Cash", "ETFs", "CPF OA (owners)"]
+    assert any("Sell about S$10,200 of ETFs" in c.value for c in at.caption)   # incl. the 1% agent fee default
+    assert any("Buy now or wait?" in i.value for i in at.info)
+    cost = next(d.value for d in at.dataframe if "Cost" in d.value.columns).set_index("Cost")
+    assert cost.loc["Flat price", "Amount"] == "S$600,000"
+    assert cost.loc["Buyer's stamp duty", "Amount"] == "S$12,600"
+    paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")
+    assert paid.loc["Total", "Amount"] == cost.loc["Total", "Amount"]
+    assert paid.loc["Loan", "Amount"] == "S$450,000"
+    when_table = next(d.value for d in at.dataframe if "Cash + ETFs to spare at that date" in d.value.columns)
+    assert len(when_table) == 11                                      # every 6 months up to 5 years
+    grid = next(d.value for d in at.dataframe if any(str(i).startswith("Renovation S$") for i in d.value.index))
+    assert "Renovation S$50,000" in grid.index and "S$600,000" in grid.columns
+    assert any(m.label.startswith("After moving in") for m in at.metric)
+    assert any("the most you can pay and stay Comfortable" in s.value for s in at.success)
+
+
+def test_grant_and_hdb_loan_inputs_only_show_with_a_citizen_owner():
+    at = _fresh()
+    labels = {w.label for w in at.sidebar.radio}
+    assert {"Flat size", "Loan", "Near parents or children? (Proximity Housing Grant)"} <= labels
+    _by_label(at.sidebar.selectbox, "You: residency").set_value("pr")
+    _by_label(at.sidebar.selectbox, "Partner: residency").set_value("pr").run()
+    assert not at.exception
+    labels = {w.label for w in at.sidebar.radio}
+    assert not labels & {"Flat size", "Loan", "Near parents or children? (Proximity Housing Grant)"}
+    assert any("an HDB loan needs a citizen owner" in c.value for c in at.sidebar.caption)
+
+
+def test_plan_page_without_a_purchase_asks_to_tick_buy():
+    at = _fresh()
+    _by_label(at.sidebar.checkbox, "Buy (untick to see the keep-renting baseline only)").uncheck().run()
+    assert not at.exception
+    assert any("Tick 'Buy'" in i.value for i in at.info)
+
+
+def test_partner_starting_work_after_the_purchase_warns():
+    at = _fresh()
+    assert not any("starts working" in w.value for w in at.warning)
+    at.number_input(key="starts_partner").set_value(12).run()
+    assert not at.exception
+    assert any("Your partner starts working 12 months after the purchase" in w.value for w in at.warning)
+    assert any(c.value.startswith("Partner: first pay in ") for c in at.sidebar.caption)

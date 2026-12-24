@@ -51,7 +51,10 @@ class PurchasePlan:
 
 
 def income_at(person: Person, month: int) -> float:
-    """Monthly salary after annual raises (one raise every 12 months from today)."""
+    """Monthly salary after annual raises (one raise every 12 months from today); zero before the person starts
+    working. Loan limits, grants, CPF contributions and cash flow all read income from here."""
+    if month < person.income_starts_month:
+        return 0.0
     return person.gross_monthly_income * (1 + person.salary_growth) ** (month // 12)
 
 
@@ -155,6 +158,12 @@ def plan_purchase(scenario: Scenario, policy: Policy) -> PurchasePlan:
     warnings = []
     if ml.rule.reason:
         warnings.append(ml.rule.reason)
+    for k in PEOPLE:
+        p = hh.person(k)
+        if m < p.income_starts_month and p.gross_monthly_income > 0:
+            who = "You start" if k == "you" else "Your partner starts"
+            warnings.append(f"{who} working {p.income_starts_month - m} months after the purchase: the loan limit "
+                            "and grants were assessed without that income.")
     if owners_share < grants.total - 0.5:
         warnings.append(f"S${grants.total - owners_share:,.0f} of grants belongs to the occupier spouse, who "
                         "cannot use it: only owners' grant shares pay for the flat.")
