@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project-specific
+docs/
+private_data/
+AGENTS.local.md
+AGENTS.md.local
+CLAUDE.local.md
+agents.local.md
+agents.md.local
+claude.local.md
