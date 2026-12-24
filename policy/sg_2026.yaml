@@ -96,6 +96,14 @@ cpf:
   # UNVERIFIED: inferred from CPF/MND examples (lease to age 90 -> 90%, to age 80 -> 70%); CPF publishes no formula.
   lease_cut_per_year: 0.02
   cpf_change_age: 55     # CPF Retirement Account forms at 55 (not modelled; used for a warning only)
+  # Withdrawal Limit: beyond the Valuation Limit, CPF can pay up to 120% of it, bank loans only (an HDB loan stops
+  # at the Valuation Limit), and only from savings above the Basic Retirement Sum. Below 55 the BRS is taken as
+  # held in OA + SA (inferred from CPF's housing pages; not stated as a formula).
+  # https://blog.moneysmart.sg/property/cpf-oa-housing-limit/
+  withdrawal_limit_pct: 1.20
+  # BRS for members turning 55 in 2026: https://www.cpf.gov.sg/member/infohub/educational-resources/how-the-cpf-retirement-sum-affects-your-payouts
+  basic_retirement_sum: 110200
+  retirement_sum_growth: 0.035   # assumption: the BRS has risen about 3.5% a year for each new cohort
   age_bands:             # "35 and below", "above 35 to 45", ...: max_age inclusive; every rate is a fraction of wage; oa + sa + ma == total
     - {max_age: 35,  employee: 0.20,  total: 0.37,  oa: 0.23,  sa: 0.06,  ma: 0.08}
     - {max_age: 45,  employee: 0.20,  total: 0.37,  oa: 0.21,  sa: 0.07,  ma: 0.09}

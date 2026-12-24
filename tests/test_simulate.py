@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from engine.household import Decisions, IncomeShock, Property, Scenario, Shocks
+from engine.household import Decisions, IncomeShock, Prepayment, Property, Scenario, Shocks
 from engine.loan import instalment
 from engine.market import deterministic
 from engine.simulate import simulate
@@ -46,6 +46,8 @@ CONSERVATION_CASES = {
     "insolvent": lambda h: (_poor(h), {}, dict(purchase_month=0)),
     "forced-sale": lambda h: (h.model_copy(update={"monthly_expenses": 20_000}), {}, dict(purchase_month=None)),
     "citizens-grants-hdb-loan": lambda h: (_citizens(h), {}, dict(purchase_month=3, loan_type="hdb")),
+    "prepay-in-lock-in-yearly": lambda h: (h, {}, dict(purchase_month=0, prepayment=Prepayment(
+        amount=30_000, after_months=6, every_year=True))),
     "grants-cut-the-loan": lambda h: (_citizens(h), dict(prop=Property(price=300_000)), dict(purchase_month=0)),
 }
 
@@ -204,3 +206,93 @@ def test_zero_hdb_rate_is_used_not_replaced(household, policy):
     s = Scenario(household=_citizens(household), decisions=Decisions(purchase_month=0, loan_type="hdb"))
     f = simulate(s, zero, deterministic(s)).frame
     assert f.loc[1, "rate"] == 0.0
+
+
+def _prepay(household, policy, **prepayment):
+    return run(household, policy, purchase_month=0, prepayment=Prepayment(**prepayment)).frame
+
+
+def test_early_repayment_cuts_the_balance_once_after_this_months_instalment(household, policy):
+    plain = run(household, policy, purchase_month=0).frame
+    f = _prepay(household, policy, amount=50_000, after_months=36)
+    m = 1 + 36   # keys the month after purchase
+    np.testing.assert_allclose(f.loc[:m - 1, "loan_balance"], plain.loc[:m - 1, "loan_balance"])
+    assert f.loc[m, "prepaid"] == pytest.approx(50_000)
+    assert f.loc[m, "loan_balance"] == pytest.approx(plain.loc[m, "loan_balance"] - 50_000)
+    assert f["prepaid"].sum() == pytest.approx(50_000)
+    assert f["loan_interest"].sum() < plain["loan_interest"].sum()
+
+
+def test_same_instalment_ends_the_loan_sooner(household, policy):
+    plain = run(household, policy, purchase_month=0).frame
+    f = _prepay(household, policy, amount=50_000, after_months=36)
+    assert f.loc[38, "instalment"] == pytest.approx(plain.loc[38, "instalment"], rel=0.01)
+    last = f.index[f["instalment"] > 0][-1]
+    assert last < plain.index[plain["instalment"] > 0][-1]
+    assert f.loc[last, "loan_balance"] == 0
+
+
+def test_lower_instalment_keeps_the_end_date(household, policy):
+    plain = run(household, policy, purchase_month=0).frame
+    f = _prepay(household, policy, amount=50_000, after_months=36, keep_instalment=False)
+    assert f.loc[38, "instalment"] < plain.loc[38, "instalment"] * 0.95
+    assert f.index[f["instalment"] > 0][-1] == plain.index[plain["instalment"] > 0][-1]
+
+
+def test_bank_lock_in_penalty_only_inside_the_fixed_period(household, policy):
+    inside = _prepay(household, policy, amount=40_000, after_months=12)        # fixed for 2 years
+    after = _prepay(household, policy, amount=40_000, after_months=24)
+    assert inside["prepay_penalty"].sum() == pytest.approx(40_000 * 0.015)
+    assert after["prepay_penalty"].sum() == 0
+
+
+def test_hdb_loan_has_no_early_repayment_penalty(household, policy):
+    f = run(_citizens(household), policy, purchase_month=0, loan_type="hdb",
+            prepayment=Prepayment(amount=20_000, after_months=6)).frame
+    assert f["prepaid"].sum() == pytest.approx(20_000) and f["prepay_penalty"].sum() == 0
+
+
+def test_yearly_repayments_stop_when_the_loan_is_paid_off(household, policy):
+    f = _prepay(household, policy, amount=100_000, after_months=24, every_year=True)
+    months = list(f.index[f["prepaid"] > 0])
+    assert months[:2] == [25, 37]
+    last = months[-1]
+    assert f.loc[last, "loan_balance"] == 0 and f.loc[last + 1:, "instalment"].sum() == 0
+    assert f["prepaid"].sum() < 100_000 * len(months)   # the last one only pays what was left
+
+
+def test_early_repayment_never_uses_the_buffer_and_warns_when_short(household, policy):
+    poor = household.model_copy(update={"etf_value": 0})
+    s = Scenario(household=poor, decisions=Decisions(purchase_month=0, prepayment=Prepayment(
+        amount=1_000_000, after_months=24)))
+    r = simulate(s, policy, deterministic(s))
+    f, plain = r.frame, run(poor, policy, purchase_month=0).frame
+    m = 25
+    assert 0 < f.loc[m, "prepaid"] < 1_000_000
+    assert f.loc[m, "cash"] == pytest.approx(plain.loc[m, "cash"])   # only cash above the buffer went
+    assert "buffer_breach" not in f.loc[m, "events"]
+    assert any("Early repayment" in w for w in r.warnings)
+
+
+def _cpf_used(f):
+    return f["cpf_used_you"].iloc[-1] + f["cpf_used_partner"].iloc[-1]
+
+
+def test_bank_loan_cpf_goes_past_the_valuation_limit_up_to_the_withdrawal_limit(household, policy):
+    r = run(household, policy, purchase_month=0)
+    vl, wl = r.plan.cpf_limit, r.plan.cpf_withdrawal_limit
+    assert wl == pytest.approx(vl * policy.cpf.withdrawal_limit_pct)
+    assert vl < _cpf_used(r.frame) <= wl + 1e-6
+    assert any("Valuation Limit" in w and "Withdrawal Limit" in w for w in r.warnings)
+
+
+def test_no_cpf_past_the_valuation_limit_below_the_basic_retirement_sum(household, policy):
+    strict = policy.model_copy(update={"cpf": policy.cpf.model_copy(update={"basic_retirement_sum": 1e9})})
+    r = run(household, strict, purchase_month=0)
+    assert _cpf_used(r.frame) == pytest.approx(r.plan.cpf_limit)
+
+
+def test_hdb_loan_stops_at_the_valuation_limit(household, policy):
+    r = run(_citizens(household), policy, purchase_month=0, loan_type="hdb")
+    assert r.plan.cpf_withdrawal_limit == r.plan.cpf_limit
+    assert _cpf_used(r.frame) <= r.plan.cpf_limit + 1e-6

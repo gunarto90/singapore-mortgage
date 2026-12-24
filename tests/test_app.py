@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -234,8 +235,8 @@ def test_plan_page_answers_the_four_questions():
     assert paid.loc["Loan", "Amount"] == "S$450,000"
     when_table = next(d.value for d in at.dataframe if "Cash + ETFs to spare at that date" in d.value.columns)
     assert len(when_table) == 11                                      # every 6 months up to 5 years
-    grid = next(d.value for d in at.dataframe if any(str(i).startswith("Renovation S$") for i in d.value.index))
-    assert "Renovation S$50,000" in grid.index and "S$600,000" in grid.columns
+    grid = next(d.value for d in at.dataframe if d.value.index.name == "Renovation ↓ / Price →")
+    assert "S$50,000" in grid.index and "S$600,000" in grid.columns
     assert any(m.label.startswith("After moving in") for m in at.metric)
     assert any("the most you can pay and stay Comfortable" in s.value for s in at.success)
 
@@ -266,3 +267,80 @@ def test_partner_starting_work_after_the_purchase_warns():
     assert not at.exception
     assert any("Your partner starts working 12 months after the purchase" in w.value for w in at.warning)
     assert any(c.value.startswith("Partner: first pay in ") for c in at.sidebar.caption)
+
+
+def _money_left(at: AppTest) -> list[str]:
+    return [m.value for m in at.metric if m.label.startswith(("After moving in", "Lowest point", "Back to "))]
+
+
+def test_money_left_after_buying_ignores_the_early_repayment():
+    at = _fresh()
+    before = _money_left(at)
+    at.number_input(key="prepay_amount").set_value(50_000).run()
+    at.number_input(key="prepay_years").set_value(1).run()   # inside the 5 years shown
+    assert not at.exception
+    assert _money_left(at) == before and len(before) == 3
+    assert any("Without early repayment" in c.value for c in at.caption)
+
+
+def test_early_repayment_what_if_compares_with_keeping_the_money():
+    at = _fresh()
+    assert not any(h.value == "What if you pay off early?" for h in at.subheader)
+    at.number_input(key="prepay_amount").set_value(50_000).run()
+    assert not at.exception
+    assert any(h.value == "What if you pay off early?" for h in at.subheader)
+    assert any(m.label == "Interest saved" for m in at.metric)
+    sources = next(d.value for d in at.dataframe if "Paid from" in d.value.columns)
+    assert list(sources["Paid from"]) == ["Cash (that month's savings)", "ETFs sold", "Total"]
+    assert any("keeping the money invested" in i.value or "paying off early" in i.value for i in at.info)
+    assert any(c.value.startswith("First early repayment in ") for c in at.sidebar.caption)
+
+
+def test_notes_are_at_the_bottom_with_dates_not_month_numbers():
+    at = _fresh()
+    assert any(h.value == "Notes" for h in at.subheader)
+    assert any("at the bottom of this page" in c.value for c in at.caption)
+    limit = [w.value for w in at.warning if "Valuation Limit" in w.value]
+    assert limit and not any(re.search(r"\bin month \d", v) for v in limit)
+    assert re.search(r"reached in [A-Z][a-z]{2} \d{4}", limit[0])
+
+
+def test_question_3_states_its_assumptions_and_question_4_when_savings_recover():
+    at = _fresh()
+    assert any(m.label.startswith("Back to S$") for m in at.metric)
+    assert not any("years later" in m.label for m in at.metric)
+    assert not any(c.value.startswith("**Assumes**") for c in at.caption)   # buying now: nothing to assume
+    _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
+    assert not at.exception
+    assert any(c.value.startswith("**Assumes** until ") and "keep renting at" in c.value for c in at.caption)
+
+
+def test_paid_by_shows_bank_cash_and_etfs_to_sell_when_todays_money_is_needed():
+    at = _fresh()
+    _by_label(at.sidebar.slider, "Buy in how many months?").set_value(6).run()
+    _by_label(at.sidebar.number_input, "Price today (S$)").set_value(900_000).run()
+    assert not at.exception
+    paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")["Amount"]
+    assert {"Bank cash", "ETFs to sell", "New savings"} <= set(paid.index)
+    assert "Cash" not in paid.index
+
+
+def test_plan_page_shows_monthly_saving_and_cpf_until_the_purchase():
+    at = _fresh()
+    assert any("Buying now: nothing to save" in c.value for c in at.caption)
+    _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
+    assert not at.exception
+    table = next(d.value for d in at.dataframe if "You add per month" in d.value.columns)
+    assert list(table[""]) == ["Cash + ETFs", "CPF OA: you", "CPF OA: partner"]
+    assert {"Today", "Growth and interest", "The purchase needs", "Needed per month"} <= set(table.columns)
+    assert any("CPF covers each owner's share" in c.value for c in at.caption)
+    paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")["Amount"]
+    # the example's new savings cover all the cash part: no bank cash or ETFs from today
+    assert {"Your CPF: today", "Your CPF: new contributions", "Your CPF: interest", "New savings"} <= set(paid.index)
+    assert "ETFs to sell" not in paid.index and "Your CPF OA" not in paid.index
+    assert any("from now until" in c.value for c in at.caption)
+    amounts = [float(v.replace("S$", "").replace(",", "")) for v in paid]
+    assert sum(amounts[:-1]) == pytest.approx(amounts[-1], abs=len(amounts))   # rows add up to the total
+    at.number_input(key="starts_partner").set_value(8).run()
+    assert not at.exception
+    assert any("Partner starts working in" in c.value and "averaged over 4 months worked" in c.value for c in at.caption)

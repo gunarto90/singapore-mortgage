@@ -38,6 +38,21 @@ def test_cpf_limit_caps_total_cpf():
     assert w.cpf_limit_left == 0
 
 
+def test_beyond_the_valuation_limit_only_oa_above_the_floor_pays():
+    w = wallet(cpf_limit_left=5_000, extra_left=100_000, oa_floor={"you": 22_000, "partner": 0.0})
+    r = fund(w, 40_000, {"you": 40_000})
+    # 5,000 within the Valuation Limit, then only 30,000 - 5,000 - 22,000 = 3,000 above the floor
+    assert r.cpf == {"you": pytest.approx(8_000)}
+    assert w.oa["you"] == pytest.approx(22_000)
+    assert w.extra_left == pytest.approx(97_000) and w.cpf_used["you"] == pytest.approx(8_000)
+
+
+def test_extra_room_caps_cpf_beyond_the_valuation_limit():
+    w = wallet(cpf_limit_left=0.0, extra_left=1_000)
+    r = fund(w, 10_000, {"you": 10_000})
+    assert r.cpf == {"you": pytest.approx(1_000)} and w.extra_left == 0
+
+
 def test_etf_sale_grossed_up_for_fee():
     w = wallet(cash=20_000, sell_fee_pct=0.01)
     r = fund(w, 9_900)

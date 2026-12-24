@@ -1,8 +1,11 @@
+import math
+
 import pytest
 
-from engine.household import Decisions, Property, Scenario
+from engine.household import Decisions, Prepayment, Property, Scenario
 from engine.questions import (
-    affordability_grid, costs, max_price, money_left, money_needed, rating_at, when_to_buy, with_price_and_renovation,
+    Build, Sources, affordability_grid, by_source, costs, max_price, money_left, money_needed, prepayment_effect,
+    TodaySplit, rating_at, saving_plan, today_split, when_to_buy, with_price_and_renovation,
 )
 from engine.scenarios import run
 
@@ -120,6 +123,19 @@ def test_money_left_after_buying(household, policy):
     assert left.later_cpf == pytest.approx(f.loc[59, "oa_you"] + f.loc[59, "oa_partner"])
 
 
+def test_money_left_finds_when_cash_and_etfs_are_back_to_before_the_purchase(household, policy):
+    s = scenario(household)
+    result, baseline, _ = run(s, policy)
+    before = money_needed(result, baseline, s).have_liquid
+    left = money_left(result, before)
+    f = result.frame
+    m = left.recovered_month
+    assert m is not None and m > left.lowest_month
+    assert f.loc[m, "cash"] + f.loc[m, "etf"] >= before > f.loc[m - 1, "cash"] + f.loc[m - 1, "etf"]
+    assert money_left(result, 1e12).recovered_month is None
+    assert money_left(result).recovered_month is None
+
+
 def test_nothing_needed_or_left_without_a_purchase(household, policy):
     s = scenario(household, purchase_month=None)
     result, baseline, _ = run(s, policy)
@@ -171,3 +187,87 @@ def test_affordability_grid_rates_every_price_and_renovation(household, policy):
     grid = affordability_grid(scenario(household), policy, [400_000, 600_000, 900_000], [30_000, 80_000])
     assert grid.shape == (2, 3)
     assert set(grid.stack()) <= {"Comfortable", "Acceptable", "Stretched", "Not feasible"}
+
+
+def test_saving_plan_adds_up_to_what_you_will_have(household, policy):
+    s = scenario(household, purchase_month=12)
+    result, baseline, _ = run(s, policy)
+    need = money_needed(result, baseline, s)
+    plan = saving_plan(baseline, s, need)
+    assert plan.months == 12
+    assert plan.liquid.today == household.cash + household.etf_value
+    assert plan.cpf.today == household.you.cpf_oa + household.partner.cpf_oa
+    assert plan.liquid.by_then == pytest.approx(need.have_liquid)
+    assert plan.cpf.by_then == pytest.approx(need.have_cpf)
+    assert plan.liquid.added > 0 and plan.cpf.added > 0 and plan.cpf.growth > 0
+    assert plan.liquid.added_per_month == pytest.approx(plan.liquid.added / 12)
+    assert (plan.liquid_target, plan.cpf_target) == (need.cash_needed, need.cpf_payable)
+
+
+def test_needed_per_month_closes_the_gap_with_the_same_growth():
+    b = Build(today=10_000, added=24_000, growth=1_000, months=12)
+    assert b.needed_per_month(47_000) == pytest.approx(3_000)
+    assert b.needed_per_month(5_000) == 0
+    assert Build(today=0, added=0, growth=0, months=0).needed_per_month(1_000) == math.inf   # cannot add anything
+    assert Build(today=2_000, added=0, growth=0, months=0).needed_per_month(1_000) == 0
+
+
+def test_by_source_uses_money_added_first_then_growth_then_today():
+    pot = Build(today=100_000, added=30_000, growth=5_000, months=12)
+    assert by_source(20_000, pot) == Sources(20_000, 0, 0)
+    assert by_source(32_000, pot) == Sources(30_000, 2_000, 0)
+    assert by_source(60_000, pot) == Sources(30_000, 5_000, 25_000)
+    assert by_source(10_000, Build(today=50_000, added=0, growth=-3_000, months=0)) == Sources(0, 0, 10_000)
+
+
+def test_today_split_uses_bank_cash_above_the_buffer_then_etfs_then_the_buffer():
+    assert today_split(10_000, cash=50_000, etf=100_000, buffer=30_000) == TodaySplit(10_000, 0, 0)
+    assert today_split(40_000, cash=50_000, etf=100_000, buffer=30_000) == TodaySplit(20_000, 20_000, 0)
+    assert today_split(40_000, cash=20_000, etf=15_000, buffer=30_000) == TodaySplit(0, 15_000, 25_000)
+
+
+def test_saving_plan_splits_cpf_by_owner_and_counts_months_worked(household, policy):
+    late = household.model_copy(update={"partner": household.partner.model_copy(update={"income_starts_month": 8})})
+    s = scenario(late, purchase_month=12)
+    result, baseline, _ = run(s, policy)
+    plan = saving_plan(baseline, s, money_needed(result, baseline, s))
+    you, partner = plan.cpf_by["you"], plan.cpf_by["partner"]
+    assert (you.months, partner.months) == (12, 4)
+    assert partner.added_per_month == pytest.approx(partner.added / 4)
+    assert plan.cpf_target_by["you"] == pytest.approx(plan.cpf_target_by["partner"])   # 50/50 split
+    assert plan.cpf.by_then == pytest.approx(you.by_then + partner.by_then)
+    solo = scenario(household, purchase_month=12, owners="solo")
+    r, b, _ = run(solo, policy)
+    assert list(saving_plan(b, solo, money_needed(r, b, solo)).cpf_by) == ["you"]
+
+
+def test_saving_plan_has_no_months_when_buying_now(household, policy):
+    s = scenario(household)
+    result, baseline, _ = run(s, policy)
+    plan = saving_plan(baseline, s, money_needed(result, baseline, s))
+    assert plan.months == 0 and plan.liquid.added == 0 and plan.liquid.by_then == plan.liquid.today
+
+
+def test_prepayment_effect_compares_with_keeping_the_money(household, policy):
+    s = scenario(household, prepayment=Prepayment(amount=50_000, after_months=36))
+    result, _, _ = run(s, policy)
+    effect = prepayment_effect(s, policy, result, [119])
+    plain, _, _ = run(scenario(household), policy)
+    assert effect.first_month == 37 and effect.prepaid == pytest.approx(50_000) and effect.penalties == 0
+    assert effect.interest_saved == pytest.approx(plain.frame["loan_interest"].sum()
+                                                  - result.frame["loan_interest"].sum())
+    assert effect.last_payment < effect.last_payment_without
+    # cash above the buffer first, ETFs for the rest; together they pay the loan, the penalty and selling fees
+    assert effect.from_cash > 0 and effect.from_etf > 0
+    assert effect.from_cash + effect.from_etf == pytest.approx(effect.prepaid + effect.penalties)
+    assert effect.etf_fees == pytest.approx(effect.from_etf * household.etf_sell_fee_pct
+                                            / (1 - household.etf_sell_fee_pct))
+    assert effect.net_worth_gain[119] == pytest.approx(result.frame.loc[119, "net_worth"]
+                                                       - plain.frame.loc[119, "net_worth"])
+    # the example's ETFs return more than the loan costs: keeping the money invested wins after 10 years
+    assert effect.net_worth_gain[119] < 0
+
+
+def test_no_prepayment_effect_without_one(household, policy):
+    s = scenario(household)
+    assert prepayment_effect(s, policy, run(s, policy)[0], [119]) is None

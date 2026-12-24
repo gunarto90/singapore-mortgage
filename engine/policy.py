@@ -87,6 +87,9 @@ class CpfPolicy(BaseModel):
     lease_cover_age: float
     lease_cut_per_year: float
     cpf_change_age: float
+    withdrawal_limit_pct: float
+    basic_retirement_sum: float
+    retirement_sum_growth: float
     age_bands: list[CpfBand]
 
 

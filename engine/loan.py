@@ -1,5 +1,6 @@
 """Loan limits (bank: LTV, MSR, TDSR; HDB: LTV, MSR, tenure caps) and amortisation."""
 
+import math
 from dataclasses import dataclass
 
 from engine.household import Person
@@ -22,6 +23,17 @@ def principal_for_instalment(payment: float, annual_rate: float, months: int) ->
     if r == 0:
         return payment * months
     return payment * (1 - (1 + r) ** -months) / r
+
+
+def months_for_instalment(principal: float, annual_rate: float, payment: float) -> int:
+    """Months needed to repay `principal` with `payment` a month (rounded up; the last payments are a little
+    smaller). Assumes the payment is larger than a month's interest."""
+    if principal <= 0:
+        return 0
+    r = annual_rate / 12
+    if r == 0:
+        return math.ceil(principal / payment - 1e-9)
+    return math.ceil(-math.log(1 - principal * r / payment) / math.log(1 + r) - 1e-9)
 
 
 @dataclass(frozen=True)

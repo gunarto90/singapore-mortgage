@@ -1,6 +1,7 @@
 """The four questions the main page answers: when to buy, what price and renovation you can afford, what money
 you need by the purchase date, and what is left after buying. Each builds on scenarios.run."""
 
+import math
 from dataclasses import dataclass
 
 import pandas as pd
@@ -60,6 +61,97 @@ class MoneyNeeded:
 
 
 @dataclass(frozen=True)
+class Build:
+    """How one pot gets from today to the start of the purchase month: today + added + growth = by then."""
+    today: float
+    added: float     # cash + ETFs: savings from take-home pay after rent and spending; CPF OA: contributions
+    growth: float    # cash + ETFs: ETF returns after selling fees; CPF OA: interest
+    months: int      # months in which something can be added (for CPF: months working before the purchase)
+
+    @property
+    def by_then(self) -> float:
+        return self.today + self.added + self.growth
+
+    @property
+    def added_per_month(self) -> float:
+        return self.added / self.months if self.months else 0.0
+
+    def needed_per_month(self, target: float) -> float:
+        """Average to add each month to reach `target` by then, with the same growth: 0 if already enough,
+        infinite if short with no months to add in."""
+        gap = max(0.0, target - self.today - self.growth)
+        if not self.months:
+            return math.inf if gap > 0.5 else 0.0
+        return gap / self.months
+
+
+@dataclass(frozen=True)
+class SavingPlan:
+    """Saving and CPF contributions from now until the purchase, separate from what you have today."""
+    months: int
+    liquid: Build                  # cash + ETFs
+    cpf_by: dict[str, Build]       # each owner's CPF OA
+    liquid_target: float           # cash + ETFs needed at the purchase (incl. the emergency buffer)
+    cpf_target_by: dict[str, float]  # each owner's share of what CPF OA could pay at the purchase
+
+    @property
+    def cpf(self) -> Build:
+        """Owners' CPF OA together."""
+        b = self.cpf_by.values()
+        return Build(sum(x.today for x in b), sum(x.added for x in b), sum(x.growth for x in b), self.months)
+
+    @property
+    def cpf_target(self) -> float:
+        return sum(self.cpf_target_by.values())
+
+
+@dataclass(frozen=True)
+class Sources:
+    """Where a payment from one pot comes from: added before the purchase first, then growth, then today's money."""
+    added: float
+    growth: float
+    today: float
+
+
+def by_source(amount: float, pot: Build) -> Sources:
+    added = min(amount, max(0.0, pot.added))
+    growth = min(amount - added, max(0.0, pot.growth))
+    return Sources(added, growth, amount - added - growth)
+
+
+@dataclass(frozen=True)
+class TodaySplit:
+    """Today's money used for the purchase: bank cash above the emergency buffer first, then ETFs, then the
+    buffer itself (only when short)."""
+    cash: float
+    etf: float
+    buffer: float
+
+
+def today_split(amount: float, cash: float, etf: float, buffer: float) -> TodaySplit:
+    from_cash = min(amount, max(0.0, cash - buffer))
+    from_etf = min(amount - from_cash, etf)
+    return TodaySplit(from_cash, from_etf, amount - from_cash - from_etf)
+
+
+def saving_plan(baseline: SimResult, scenario: Scenario, need: MoneyNeeded) -> SavingPlan:
+    """From the keep-renting baseline before the purchase month (nothing to save when buying now). Each owner's
+    CPF target is their payment share of the CPF-payable costs."""
+    hh, d, m = scenario.household, scenario.decisions, need.month
+    f = baseline.frame.loc[: m - 1]
+    saved = f["income_net"] - f["rent"] - f["expenses"] - f["debt"]
+    return SavingPlan(
+        months=m,
+        liquid=Build(hh.cash + hh.etf_value, float(saved.sum()), float((f["etf_gain"] - f["sell_fees"]).sum()), m),
+        cpf_by={k: Build(hh.person(k).cpf_oa, float(f[f"oa_contrib_{k}"].sum()), float(f[f"oa_interest_{k}"].sum()),
+                         m - min(hh.person(k).income_starts_month, m))
+                for k in d.owner_keys()},
+        liquid_target=need.cash_needed,
+        cpf_target_by={k: need.cpf_payable * d.share(k) for k in d.owner_keys()},
+    )
+
+
+@dataclass(frozen=True)
 class MoneyLeft:
     """Cash + ETFs and CPF OA (both of you) after buying."""
     move_in_month: int
@@ -70,6 +162,8 @@ class MoneyLeft:
     later_month: int | None   # YEARS_LATER years after the purchase, if inside the simulation
     later: float | None
     later_cpf: float | None
+    before: float | None = None           # cash + ETFs just before the purchase, if given
+    recovered_month: int | None = None    # first month after the lowest point back at `before`; None = never
 
 
 COST_NAMES = {
@@ -150,7 +244,8 @@ def money_needed(result: SimResult, baseline: SimResult, scenario: Scenario) -> 
     )
 
 
-def money_left(result: SimResult) -> MoneyLeft | None:
+def money_left(result: SimResult, before: float | None = None) -> MoneyLeft | None:
+    """`before` = cash + ETFs just before the purchase (MoneyNeeded.have_liquid), to find when you are back there."""
     plan, f = result.plan, result.frame
     if plan is None:
         return None
@@ -158,6 +253,7 @@ def money_left(result: SimResult) -> MoneyLeft | None:
     move_in = min(plan.move_in_month, last)
     after = f.loc[plan.purchase_month:, "cash"] + f.loc[plan.purchase_month:, "etf"]
     low = int(after.idxmin())
+    back = after.loc[low:][after.loc[low:] >= before] if before is not None else after.iloc[:0]
     later = plan.purchase_month + YEARS_LATER * 12 - 1
     inside = later <= last
     return MoneyLeft(
@@ -169,6 +265,8 @@ def money_left(result: SimResult) -> MoneyLeft | None:
         later_month=later if inside else None,
         later=_liquid(f, later) if inside else None,
         later_cpf=_oa(f, later, PEOPLE) if inside else None,
+        before=before,
+        recovered_month=int(back.index[0]) if len(back) else None,
     )
 
 
@@ -231,3 +329,57 @@ def affordability_grid(scenario: Scenario, policy: Policy, prices: list[float],
     """Rating for each renovation budget (rows) and price today (columns)."""
     return pd.DataFrame({p: [rating_at(scenario, policy, p, r) for r in renovations] for p in prices},
                         index=renovations)
+
+
+@dataclass(frozen=True)
+class PrepaymentEffect:
+    """Paying off early against keeping the money (it stays invested in ETFs), the same scenario otherwise."""
+    first_month: int                 # first early repayment
+    prepaid: float
+    penalties: float
+    from_cash: float                 # cash above the buffer: that month's savings
+    from_etf: float                  # raised by selling ETFs
+    etf_fees: float                  # selling fees on those ETFs
+    interest_saved: float            # inside the simulation
+    instalment_before: float         # in the month of the first early repayment
+    instalment_after: float          # the month after
+    last_payment: int | None         # final instalment; None = still owing when the simulation ends
+    last_payment_without: int | None
+    net_worth_gain: dict[int, float] # month -> net worth with early repayment minus without (negative = keeping
+                                     # the money invested wins)
+
+
+def last_payment_month(frame: pd.DataFrame) -> int | None:
+    if frame["loan_balance"].iloc[-1] > 0.5:
+        return None
+    paid = frame.index[frame["instalment"] > 0]
+    return int(paid[-1]) if len(paid) else None
+
+
+def without_prepayment(scenario: Scenario) -> Scenario:
+    return scenario.model_copy(update={"decisions": scenario.decisions.model_copy(update={"prepayment": None})})
+
+
+def prepayment_effect(scenario: Scenario, policy: Policy, result: SimResult, months: list[int],
+                      without: SimResult | None = None) -> PrepaymentEffect | None:
+    """None unless an early repayment actually happened. `without` = the same scenario run without it, if
+    already at hand."""
+    f = result.frame
+    if scenario.decisions.prepayment is None or result.plan is None or f["prepaid"].sum() < 0.5:
+        return None
+    g = (without or run(without_prepayment(scenario), policy)[0]).frame
+    first = int(f.index[f["prepaid"] > 0][0])
+    return PrepaymentEffect(
+        first_month=first,
+        prepaid=float(f["prepaid"].sum()),
+        penalties=float(f["prepay_penalty"].sum()),
+        from_cash=float(f["prepay_cash"].sum()),
+        from_etf=float(f["prepay_etf"].sum()),
+        etf_fees=float(f["prepay_etf_fee"].sum()),
+        interest_saved=float(g["loan_interest"].sum() - f["loan_interest"].sum()),
+        instalment_before=float(f.loc[first, "instalment"]),
+        instalment_after=float(f.loc[min(first + 1, len(f) - 1), "instalment"]),
+        last_payment=last_payment_month(f),
+        last_payment_without=last_payment_month(g),
+        net_worth_gain={m: float(f.loc[m, "net_worth"] - g.loc[m, "net_worth"]) for m in months},
+    )

@@ -7,6 +7,7 @@ from engine.loan import (
     ltv_rule,
     max_hdb_loan,
     max_loan,
+    months_for_instalment,
     principal_for_instalment,
     weighted_age,
 )
@@ -145,3 +146,11 @@ def test_hdb_tenure_uses_plain_average_age(make_person, policy):
     assert reasons == []   # average age 40: 65 - 40 = 25; an income-weighted age would be about 31
     _, reasons = max_hdb_loan(600_000, 600_000, 25, owners[:1] * 2, 1.0, 70, policy)
     assert reasons
+
+
+def test_months_for_instalment_inverts_instalment():
+    pay = instalment(300_000, 0.03, 240)
+    assert months_for_instalment(300_000, 0.03, pay) == 240
+    assert months_for_instalment(250_000, 0.03, pay) < 240   # less owed, same payment: done sooner
+    assert months_for_instalment(120_000, 0.0, 1000) == 120
+    assert months_for_instalment(0, 0.03, 1000) == 0

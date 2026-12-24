@@ -7,7 +7,7 @@ import pandas as pd
 from engine.cpf import additional_contribution, monthly_interest, ordinary_contribution
 from engine.funding import Funded, Wallet, fund
 from engine.household import PEOPLE, Scenario
-from engine.loan import loan_step
+from engine.loan import loan_step, months_for_instalment
 from engine.market import MarketPath
 from engine.policy import Policy
 from engine.purchase import PurchasePlan, income_at, plan_purchase
@@ -64,9 +64,11 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
     cap_left = {k: d.cpf_downpayment_cap(k) for k in PEOPLE}
     owners = d.owner_keys()
     loan_balance = 0.0
+    loan_end = 0  # month after the last instalment; moves earlier with 'same instalment' early repayments
+    prepay_short_warned = False
     property_value = 0.0
     housing_cash_prev = hh.rent
-    vl_warned = False
+    vl_warned = wl_warned = False
     upfront = {"cash": 0.0, "etf": 0.0, **{f"cpf_{k}": 0.0 for k in PEOPLE}, "grant": 0.0}
     rate_override = policy.hdb_loan.rate if plan is not None and plan.loan_type == "hdb" else None
     rows = []
@@ -75,11 +77,15 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
         events: list[str] = []
         etf_for_running = [0.0]
         flows = dict(income_net=0.0, cpf_contrib=0.0, etf_gain=0.0, cpf_interest=0.0, property_gain=0.0,
-                     grant=0.0, rent=0.0, expenses=0.0, debt=0.0, running=0.0, loan_interest=0.0, costs=0.0, sell_fees=0.0)
+                     grant=0.0, rent=0.0, expenses=0.0, debt=0.0, running=0.0, loan_interest=0.0, costs=0.0, sell_fees=0.0,
+                     prepaid=0.0, prepay_penalty=0.0, prepay_cash=0.0, prepay_etf=0.0, prepay_etf_fee=0.0)
         rent_m = hh.rent * (1 + hh.rent_growth) ** (m // 12)
         rate_m = market.rates[m] if rate_override is None else rate_override  # HDB loan: fixed rate
         expenses_m = hh.monthly_expenses * (1 + hh.expense_inflation) ** (m // 12)
         need = expenses_m + housing_cash_prev
+        # Beyond the Valuation Limit, OA can pay only above the Basic Retirement Sum (less what the SA holds).
+        brs = cp.basic_retirement_sum * (1 + cp.retirement_sum_growth) ** (m // 12)
+        w.oa_floor = {k: max(0.0, brs - sa[k]) for k in PEOPLE}
         w.buffer = hh.buffer_months * need
 
         def pay(amount: float, allowance=None, purpose: str = "running") -> Funded:
@@ -102,6 +108,8 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
 
         # 1-3. Income, CPF, tax
         take_home = 0.0
+        oa_in = {k: 0.0 for k in PEOPLE}
+        oa_interest = {k: 0.0 for k in PEOPLE}
         for k in PEOPLE:
             person = hh.person(k)
             age = person.age + m / 12
@@ -118,6 +126,7 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
                 contrib.append(aw)
             for c in contrib:
                 w.oa[k] += c.oa
+                oa_in[k] += c.oa
                 sa[k] += c.sa
                 ma[k] += c.ma
                 flows["cpf_contrib"] += c.total
@@ -129,7 +138,9 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
         if plan is not None:
             if m == plan.purchase_month:
                 w.cpf_limit_left = plan.cpf_limit
+                w.extra_left = plan.cpf_withdrawal_limit - plan.cpf_limit
                 loan_balance = plan.loan
+                loan_end = plan.key_month + d.tenure_years * 12
                 property_value = plan.price
                 events.append("purchase")
             for o in (o for o in plan.outflows if o.month == m):
@@ -170,7 +181,7 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             pay(rent_m)
             flows["rent"] = rent_m
         if plan is not None and m >= plan.key_month and loan_balance > 0:
-            remaining = d.tenure_years * 12 - (m - plan.key_month)
+            remaining = loan_end - m
             step = loan_step(loan_balance, rate_m, remaining)
             instalment = step.payment
             allowance = {k: instalment * d.share(k) for k in owners if d.cpf_for_monthly(k)}
@@ -180,10 +191,21 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             instalment_cash = instalment - instalment_cpf
             loan_balance = step.balance
             flows["loan_interest"] = step.interest
-            if w.cpf_limit_left <= 1e-6 and not vl_warned and plan.cpf_limit > 0:
-                warnings.append(f"CPF housing limit (S${plan.cpf_limit:,.0f}) reached in month {m}; cash pays the rest.")
+            vl, wl = plan.cpf_limit, plan.cpf_withdrawal_limit
+            if w.cpf_limit_left <= 1e-6 and not vl_warned and vl > 0:
+                if wl > vl + 0.5:
+                    warnings.append(f"CPF Valuation Limit (S${vl:,.0f}) reached in month {m}. CPF can go on paying, "
+                                    f"up to the Withdrawal Limit (S${wl:,.0f}), only from OA savings above the Basic "
+                                    "Retirement Sum; cash pays the rest.")
+                else:
+                    warnings.append(f"CPF housing limit (Valuation Limit, S${vl:,.0f}) reached in month {m}; cash "
+                                    "pays the rest. An HDB loan cannot use CPF beyond it.")
                 events.append("vl_reached")
                 vl_warned = True
+            if wl > vl + 0.5 and w.cpf_limit_left <= 1e-6 and w.extra_left <= 1e-6 and not wl_warned:
+                warnings.append(f"CPF Withdrawal Limit (S${wl:,.0f}) reached in month {m}; cash pays the rest.")
+                events.append("wl_reached")
+                wl_warned = True
         if moved_in:
             running = prop.monthly_scc + prop.monthly_hps + (prop.annual_property_tax + prop.annual_insurance) / 12
             pay(running)
@@ -193,6 +215,35 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
         debt = sum(hh.person(k).other_monthly_debt for k in PEOPLE)
         pay(expenses_m + debt)
         flows["expenses"], flows["debt"] = expenses_m, debt
+
+        # 6b. Early repayment, after this month's bills: cash above the buffer, then ETFs; never CPF or the buffer
+        pp = d.prepayment
+        if pp is not None and plan is not None and loan_balance > 0:
+            since = m - plan.key_month - pp.after_months
+            if since == 0 or (pp.every_year and since > 0 and since % 12 == 0):
+                locked = plan.loan_type == "bank" and m < plan.key_month + d.rate_fixed_years * 12
+                penalty_pct = d.prepay_penalty_pct if locked else 0.0
+                available = max(0.0, w.cash - w.buffer) + w.etf * (1 - w.sell_fee_pct)
+                wanted = min(pp.amount, loan_balance)
+                amount = min(wanted, available / (1 + penalty_pct))
+                if amount < wanted - 0.5 and not prepay_short_warned:
+                    warnings.append(f"Early repayment in month {m}: only S${amount:,.0f} of S${wanted:,.0f} "
+                                    "available from cash above the buffer and ETFs.")
+                    prepay_short_warned = True
+                if amount > 0.5:
+                    r = pay(amount * (1 + penalty_pct), purpose="prepay")
+                    flows["prepay_cash"] = r.cash_above_buffer   # this month's savings
+                    flows["prepay_etf"] = r.etf_sold - r.etf_fee  # what the ETF sale raised
+                    flows["prepay_etf_fee"] = r.etf_fee
+                    loan_balance -= amount
+                    if loan_balance < 1e-6:
+                        loan_balance = 0.0
+                    elif pp.keep_instalment:
+                        loan_end = m + 1 + months_for_instalment(loan_balance, rate_m, instalment)
+                    flows["prepaid"] = amount
+                    flows["prepay_penalty"] = amount * penalty_pct
+                    flows["costs"] += amount * penalty_pct
+                    events.append("prepayment")
 
         # Forced sale: after move-in, ETFs sold because this month's cash spending exceeded take-home pay
         # (not when ETFs only top up a larger buffer, and not during the rent + instalment overlap).
@@ -216,6 +267,7 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             i_sa = monthly_interest(sa[k], cp.sa_rate)
             i_ma = monthly_interest(ma[k], cp.ma_rate)
             w.oa[k] += i_oa
+            oa_interest[k] = i_oa
             sa[k] += i_sa
             ma[k] += i_ma
             flows["cpf_interest"] += i_oa + i_sa + i_ma
@@ -236,6 +288,8 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             **{f"ma_{k}": ma[k] for k in PEOPLE},
             **{f"cpf_used_{k}": w.cpf_used[k] for k in PEOPLE},
             **{f"accrued_{k}": accrued[k] for k in PEOPLE},
+            **{f"oa_contrib_{k}": oa_in[k] for k in PEOPLE},
+            **{f"oa_interest_{k}": oa_interest[k] for k in PEOPLE},
             loan_balance=loan_balance, rate=rate_m if plan is not None else 0.0,
             instalment=instalment, instalment_cpf=instalment_cpf, instalment_cash=instalment_cash,
             **{f"instalment_cpf_{k}": instalment_cpf_by[k] for k in PEOPLE},

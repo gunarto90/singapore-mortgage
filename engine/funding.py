@@ -1,5 +1,6 @@
 """The only place money leaves the household. Order: CPF OA (if allowed), cash above the buffer,
-ETF sale, cash below the buffer (breach), overdraft (insolvent)."""
+ETF sale, cash below the buffer (breach), overdraft (insolvent).
+CPF first uses the Valuation Limit, then the extra room up to the Withdrawal Limit."""
 
 from dataclasses import dataclass, field
 
@@ -15,6 +16,10 @@ class Wallet:
     cpf_limit_left: float
     buffer: float
     sell_fee_pct: float
+    # Beyond the Valuation Limit (cpf_limit_left used up): room left up to the Withdrawal Limit, usable only from OA
+    # above each person's floor (the Basic Retirement Sum not covered by their SA).
+    extra_left: float = 0.0
+    oa_floor: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -45,7 +50,13 @@ def fund(w: Wallet, amount: float, cpf_allowance: dict[str, float] | None = None
         w.cpf_used[key] += take
         w.cpf_limit_left -= take
         remaining -= take
-        cpf[key] = take
+        above_floor = w.oa[key] - w.oa_floor.get(key, 0.0)
+        extra = max(0.0, min(allow - take, above_floor, w.extra_left, remaining))
+        w.oa[key] -= extra
+        w.cpf_used[key] += extra
+        w.extra_left -= extra
+        remaining -= extra
+        cpf[key] = take + extra
 
     above = min(remaining, max(0.0, w.cash - w.buffer))
     w.cash -= above

@@ -98,6 +98,14 @@ class Property(Input):
         return DEFAULT_RENOVATION if self.renovation_budget is None else self.renovation_budget
 
 
+class Prepayment(Input):
+    """Paying off part of the loan early, from cash above the buffer and then ETFs (never CPF)."""
+    amount: float = Field(gt=0)
+    after_months: int = Field(default=36, ge=0)  # months after key collection
+    every_year: bool = False                     # repeat each year until the loan is paid off
+    keep_instalment: bool = True                 # True = same instalment, shorter loan; False = lower instalment
+
+
 class Decisions(Input):
     purchase_month: int | None = Field(default=0, ge=0, le=60)  # None = keep renting (baseline)
     owners: Literal["solo", "joint"] = "joint"                  # solo = "you" own, partner is occupier
@@ -113,6 +121,10 @@ class Decisions(Input):
     rate_fixed: float = Field(default=0.026, ge=0)
     rate_fixed_years: int = Field(default=2, ge=0)
     rate_float: float = Field(default=0.030, ge=0)
+    prepayment: Prepayment | None = None
+    # Bank loans commonly charge this on early repayment during the lock-in, taken as the fixed-rate period.
+    # HDB loans charge nothing.
+    prepay_penalty_pct: float = Field(default=0.015, ge=0)
 
     @model_validator(mode="after")
     def _check_amounts(self) -> "Decisions":

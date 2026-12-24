@@ -35,7 +35,7 @@ class PurchasePlan:
     max_loan: MaxLoan
     downpayment: float
     cash_downpayment: float
-    cpf_limit: float
+    cpf_limit: float                          # Valuation Limit (lease-adjusted): total CPF for this flat
     outflows: list[Outflow]
     reasons: list[str] = field(default_factory=list)   # non-empty = purchase or loan not allowed
     warnings: list[str] = field(default_factory=list)
@@ -44,6 +44,7 @@ class PurchasePlan:
     grant_used: float = 0.0                   # what pays the price (the rest cannot be used)
     grant_by: dict[str, float] = field(default_factory=dict)  # owner -> grant credited to their OA and used
     cpf_required_by: dict[str, float] = field(default_factory=dict)  # HDB loan: owner -> OA that must pay the price
+    cpf_withdrawal_limit: float = 0.0         # beyond cpf_limit, only from OA above the Basic Retirement Sum
 
     @property
     def loan_ok(self) -> bool:
@@ -185,4 +186,6 @@ def plan_purchase(scenario: Scenario, policy: Policy) -> PurchasePlan:
 
     return PurchasePlan(m, key, move_in, price, valuation, loan, ml, downpayment, cash_downpayment,
                         cpf_limit, out, reasons, warnings, loan_type=d.loan_type, grants=grants,
-                        grant_used=grant_used, grant_by=grant_by, cpf_required_by=required_by)
+                        grant_used=grant_used, grant_by=grant_by, cpf_required_by=required_by,
+                        cpf_withdrawal_limit=cpf_limit * (policy.cpf.withdrawal_limit_pct if d.loan_type == "bank"
+                                                          else 1.0))
