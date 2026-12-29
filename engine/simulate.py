@@ -10,7 +10,7 @@ from engine.household import PEOPLE, Scenario
 from engine.loan import loan_step, months_for_instalment
 from engine.market import MarketPath
 from engine.policy import Policy
-from engine.purchase import BONUS_MONTH, PurchasePlan, contributions, income_at, plan_purchase
+from engine.purchase import BONUS_MONTH, PurchasePlan, contributions, income_at, months_worked, plan_purchase
 from engine.tax import annual_income_tax
 
 
@@ -107,13 +107,15 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             age = person.age + m / 12
             salary = income_at(person, m) * shocks.income_factor(k, m)
             annual_bonus = salary * person.bonus_months
-            ow, aw = contributions(person, salary, age, cp)  # a foreigner: none
+            ow, aw = contributions(person, salary, age, cp)  # a full year's bonus, for tax; a foreigner: none
             tax_m = annual_income_tax(salary * 12 + annual_bonus, ow.employee * 12 + aw.employee,
                                       person.tax_reliefs_annual, policy.income_tax) / 12
             net = salary - ow.employee - tax_m
             contrib = [ow]
             if m % 12 == BONUS_MONTH and annual_bonus > 0:
-                net += annual_bonus - aw.employee
+                worked = months_worked(person, m)   # a part year earns part of the bonus
+                aw = contributions(person, salary, age, cp, worked)[1]
+                net += annual_bonus * worked / 12 - aw.employee
                 contrib.append(aw)
             for c in contrib:
                 w.oa[k] += c.oa

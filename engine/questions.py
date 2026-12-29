@@ -130,10 +130,13 @@ class Sources:
     today: float
 
 
-def by_source(amount: float, pot: Build) -> Sources:
-    added = min(amount, max(0.0, pot.added))
-    growth = min(amount - added, max(0.0, pot.growth))
-    return Sources(added, growth, amount - added - growth)
+def by_source(amount: float, pot: Build, same_month: float = 0.0) -> Sources:
+    """`same_month` = added in the purchase month itself, after `pot` ends. It pays whatever the pot can't, and counts
+    as added, so `today` never exceeds what you hold today."""
+    late = min(max(0.0, same_month), max(0.0, amount - pot.by_then))
+    added = min(amount - late, max(0.0, pot.added))
+    growth = min(amount - late - added, max(0.0, pot.growth))
+    return Sources(added + late, growth, amount - late - added - growth)
 
 
 @dataclass(frozen=True)

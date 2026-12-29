@@ -34,9 +34,10 @@ def ordinary_contribution(monthly_wage: float, age: float, policy: CpfPolicy) ->
     return _split(min(monthly_wage, policy.ow_ceiling_monthly), age, policy)
 
 
-def additional_contribution(bonus: float, monthly_wage: float, age: float, policy: CpfPolicy) -> Contribution:
+def additional_contribution(bonus: float, monthly_wage: float, age: float, policy: CpfPolicy,
+                            months_worked: int = 12) -> Contribution:
     """CPF on a bonus, capped at annual ceiling minus the year's Ordinary Wages subject to CPF."""
-    annual_ow = min(monthly_wage, policy.ow_ceiling_monthly) * 12
+    annual_ow = min(monthly_wage, policy.ow_ceiling_monthly) * months_worked
     cap = max(0.0, policy.annual_salary_ceiling - annual_ow)
     return _split(min(bonus, cap), age, policy)
 

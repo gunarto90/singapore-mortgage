@@ -243,6 +243,26 @@ def test_by_source_uses_money_added_first_then_growth_then_today():
     assert by_source(10_000, Build(today=50_000, added=0, growth=-3_000, months=0)) == Sources(0, 0, 10_000)
 
 
+def test_by_source_counts_the_purchase_months_contribution_as_added():
+    pot = Build(today=1_000, added=500, growth=20, months=12)
+    assert by_source(3_120, pot, same_month=1_600) == Sources(2_100, 20, 1_000)
+    assert by_source(1_200, pot, same_month=1_600) == Sources(500, 20, 680)    # the pot covers it: not needed
+
+
+def test_cpf_from_today_never_exceeds_the_balance_today(household, policy):
+    for start in (0, 6, 12, 18):
+        for buy in (0, 12):
+            hh = household.model_copy(update={"partner": household.partner.model_copy(
+                update={"cpf_oa": 1_000, "income_starts_month": start})})
+            s = scenario(hh, purchase_month=buy)
+            result, baseline, _ = run(s, policy)
+            pot = saving_plan(baseline, s, money_needed(result, baseline, s)).cpf_by["partner"]
+            used = result.upfront["cpf_partner"]
+            src = by_source(used, pot, float(result.frame.loc[buy, "oa_contrib_partner"]))
+            assert src.today <= 1_000 + 0.01
+            assert src.today + src.added + src.growth == pytest.approx(used)
+
+
 def test_today_split_uses_bank_cash_above_the_buffer_then_etfs_then_the_buffer():
     assert today_split(10_000, cash=50_000, etf=100_000, buffer=30_000) == TodaySplit(10_000, 0, 0)
     assert today_split(40_000, cash=50_000, etf=100_000, buffer=30_000) == TodaySplit(20_000, 20_000, 0)

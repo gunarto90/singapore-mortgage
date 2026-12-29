@@ -53,23 +53,30 @@ class PurchasePlan:
 
 
 def income_at(person: Person, month: int) -> float:
-    """Monthly salary after annual raises (one raise every 12 months from today); zero before the person starts
-    working. Loan limits, grants, CPF contributions and cash flow all read income from here."""
+    """Monthly salary after annual raises (one every 12 months, from today or from the first pay if later); zero
+    before the person starts working. Loan limits, grants, CPF contributions and cash flow all read income from here."""
     if month < person.income_starts_month:
         return 0.0
-    return person.gross_monthly_income * (1 + person.salary_growth) ** (month // 12)
+    return person.gross_monthly_income * (1 + person.salary_growth) ** ((month - person.income_starts_month) // 12)
 
 
 BONUS_MONTH = 11  # bonus paid in the 12th month of each simulated year
 NO_CPF = Contribution(employee=0.0, oa=0.0, sa=0.0, ma=0.0)
 
 
-def contributions(person: Person, salary: float, age: float, cp: CpfPolicy) -> tuple[Contribution, Contribution]:
-    """(ordinary, bonus) CPF for one month's salary and the year's bonus. A foreigner has no CPF account."""
+def months_worked(person: Person, month: int) -> int:
+    """Months with pay in the 12 months ending at `month`; the yearly bonus is paid in proportion."""
+    return min(12, max(0, month - person.income_starts_month + 1))
+
+
+def contributions(person: Person, salary: float, age: float, cp: CpfPolicy,
+                  worked: int = 12) -> tuple[Contribution, Contribution]:
+    """(ordinary, bonus) CPF for one month's salary and the bonus for `worked` months of the year. A foreigner has
+    no CPF account."""
     if person.residency == "foreigner":
         return NO_CPF, NO_CPF
-    bonus = salary * person.bonus_months
-    return ordinary_contribution(salary, age, cp), additional_contribution(bonus, salary, age, cp)
+    bonus = salary * person.bonus_months * worked / 12
+    return ordinary_contribution(salary, age, cp), additional_contribution(bonus, salary, age, cp, worked)
 
 
 def oa_at(person: Person, key: PersonKey, month: int, shocks: Shocks, cp: CpfPolicy) -> float:
@@ -78,7 +85,7 @@ def oa_at(person: Person, key: PersonKey, month: int, shocks: Shocks, cp: CpfPol
     oa = person.cpf_oa
     for t in range(month + 1):
         salary = income_at(person, t) * shocks.income_factor(key, t)
-        ow, aw = contributions(person, salary, person.age + t / 12, cp)
+        ow, aw = contributions(person, salary, person.age + t / 12, cp, months_worked(person, t))
         oa += ow.oa + (aw.oa if t % 12 == BONUS_MONTH and salary * person.bonus_months > 0 else 0.0)
         if t < month:
             oa += monthly_interest(oa, cp.oa_rate)

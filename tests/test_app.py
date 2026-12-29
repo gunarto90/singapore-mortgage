@@ -292,6 +292,43 @@ def test_plan_page_shows_monthly_saving_and_cpf_until_the_purchase():
     at.number_input(key="starts_partner").set_value(8).run()
     assert not at.exception
     assert any(c.value.startswith("Assumes: ") and ", partner working from " in c.value for c in at.caption)
+    table = next(d.value for d in at.dataframe if "You add per month" in d.value.columns).set_index("")
+    assert " from " in table.loc["CPF OA: partner", "You add per month"]
+    at.number_input(key="starts_partner").set_value(20).run()
+    table = next(d.value for d in at.dataframe if "You add per month" in d.value.columns).set_index("")
+    assert table.loc["CPF OA: partner", "You add per month"].startswith("None before ")
+
+
+def test_partner_cpf_today_is_the_balance_in_the_profile(tmp_path, monkeypatch):
+    low = tmp_path / "household.yaml"
+    low.write_text(EXAMPLE.read_text().replace("cpf_oa: 70000", "cpf_oa: 1000"))
+    monkeypatch.setenv("HDB_HOUSEHOLD", str(low))
+
+    def paid(at):
+        assert not at.exception
+        return next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")["Amount"]
+    at = _fresh()
+    assert paid(at)["Partner's CPF OA"] == "S$1,000"
+    assert "Partner's CPF: this month's contribution" in paid(at).index
+    _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
+    assert paid(at)["Partner's CPF: today"] == "S$1,000"
+
+
+def test_rent_increase_makes_waiting_look_worse():
+    def table(at, column):
+        assert not at.exception
+        return next(d.value for d in at.dataframe if column in d.value.columns)
+
+    def amount(text):
+        return float(re.sub(r"[^0-9]", "", text)) * (-1 if text[0] in "−-" else 1)
+    at = _fresh()
+    _by_label(at.sidebar.slider, "Buy in how many months?").set_value(24).run()
+    before = table(at, "Compared with buying now")["Compared with buying now"].iloc[-1]
+    assert any("Assumes: rent S$3,000, " in c.value for c in at.caption)
+    at.number_input(key="whatif_rent_growth").set_value(5.0).run()
+    after = table(at, "Compared with buying now")["Compared with buying now"].iloc[-1]
+    assert amount(after) < amount(before)
+    assert any("Assumes: rent S$3,000 (+5%/yr), " in c.value for c in at.caption)
 
 
 def test_valuation_follows_a_new_price():

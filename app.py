@@ -224,7 +224,8 @@ for key, label in (("you", "You"), ("partner", "Partner")):
         f"{label}: starts working in how many months?", 0, 120, household.person(key).income_starts_month, 1,
         key=f"starts_{key}", help="0 = working now. Before then: no pay and no CPF contributions, and a bank or "
                                   "HDB assesses the loan and grants without this income. After that, the salary "
-                                  "in your profile applies.")
+                                  "in your profile applies, with raises every 12 months from the first pay "
+                                  "and a bonus in proportion to the months worked.")
     if starts[key]:
         whatif_box.caption(f"{label}: first pay in {when(starts[key])}.")
 household = household.model_copy(update={
@@ -233,7 +234,12 @@ etf_return = whatif_box.number_input(
     "Investment return per year (%)", -10.0, 20.0, round(household.etf_return * 100, 2), 0.5, key="whatif_etf_return",
     help="Starts at your profile's value. A higher return makes waiting (and staying invested) look better."
 ) / 100
-household = household.model_copy(update={"etf_return": etf_return})
+rent_growth = whatif_box.number_input(
+    "Rent increase per year (%)", -10.0, 20.0, round(household.rent_growth * 100, 2), 0.5, key="whatif_rent_growth",
+    help="Starts at your profile's value. Rent goes up every 12 months from today, until you move in. A higher "
+         "increase makes waiting look worse."
+) / 100
+household = household.model_copy(update={"etf_return": etf_return, "rent_growth": rent_growth})
 prepay_amount = whatif_box.number_input(
     "Pay off part of the loan early (S$, 0 = no)", 0, 2_000_000, 0, 5_000, key="prepay_amount",
     help="Paid from cash above your emergency buffer, then investments; never from CPF. Compared in the 'After "
@@ -428,13 +434,21 @@ with cost_tab:
         paid = dict(cost.paid_by)
         paid.pop("Loan")
         ahead = saving_plan(baseline, scenario, need)
-        if ahead.months:
+        cpf_owners = {"you": "Your CPF", "partner": "Partner's CPF"}
+        cpf_in = {k: float(result.frame.loc[purchase_month, f"oa_contrib_{k}"]) for k in cpf_owners}   # that month
+        if not ahead.months:
+            # Buying now: this month's contributions can pay too, so show them apart from today's balance
+            for k, name in cpf_owners.items():
+                if k in ahead.cpf_by:
+                    src = by_source(paid[f"{name} OA"], ahead.cpf_by[k], cpf_in[k])
+                    paid[f"{name} OA"] = src.today
+                    paid[f"{name}: this month's contribution"] = src.added
+        else:
             # Buying later: split CPF and cash + investments into today's money, what is added before then, and growth
-            cpf_pots = {"Your CPF": ahead.cpf_by.get("you"), "Partner's CPF": ahead.cpf_by.get("partner")}
-            for name, pot in cpf_pots.items():
+            for k, name in cpf_owners.items():
                 amount = paid.pop(f"{name} OA")
-                if pot is not None:
-                    src = by_source(amount, pot)
+                if k in ahead.cpf_by:
+                    src = by_source(amount, ahead.cpf_by[k], cpf_in[k])
                     paid.update({f"{name}: today": src.today, f"{name}: new contributions": src.added,
                                  f"{name}: interest": src.growth})
             liquid = paid.pop("Cash") + paid.pop("Investments to sell")
@@ -600,12 +614,18 @@ with need_tab:
             for k, pot in plan_ahead.cpf_by.items():
                 pots[f"CPF OA: {'you' if k == 'you' else 'partner'}"] = (pot, plan_ahead.cpf_target_by[k])
 
+            per_month = [money(b.added_per_month) for b, _ in pots.values()]
+            for i, k in enumerate(plan_ahead.cpf_by, start=2):   # after Cash and Investments
+                first = household.person(k).income_starts_month
+                if first:
+                    per_month[i] = (f"{per_month[i]} from {when(first)}" if first < purchase_month
+                                    else f"None before {when(first)}")
             moved = {"Moved between cash and investments": [gap(b.moved) if abs(b.moved) > 0.5 else "—"
                                                      for b, _ in pots.values()]}
             st.dataframe(pd.DataFrame({
                 "": list(pots),
                 "Today": [money(b.today) for b, _ in pots.values()],
-                "You add per month": [money(b.added_per_month) for b, _ in pots.values()],
+                "You add per month": per_month,
                 f"Added by {when(purchase_month)}": [money(b.added) for b, _ in pots.values()],
                 **(moved if abs(plan_ahead.etf.moved) > 0.5 else {}),
                 "Growth and interest": [money(b.growth) for b, _ in pots.values()],
@@ -636,7 +656,8 @@ with need_tab:
             starting = "".join(f", {'you' if k == 'you' else 'partner'} working from "
                                f"{when(hh.person(k).income_starts_month)}"
                                for k in PEOPLE if hh.person(k).income_starts_month)
-            st.caption(f"Assumes: rent {money(hh.rent)}, spending {money(hh.monthly_expenses)}, {pay}, "
+            rent_rise = f" ({yearly(hh.rent_growth)})" if hh.rent_growth else ""
+            st.caption(f"Assumes: rent {money(hh.rent)}{rent_rise}, spending {money(hh.monthly_expenses)}, {pay}, "
                        f"investments {yearly(hh.etf_return)}{starting}.")
 
 # ---------------- After buying: what is left, without any early repayment (its own section below) ----------------

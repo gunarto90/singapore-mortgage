@@ -1,9 +1,10 @@
 import numpy as np
 import pytest
 
-from engine.household import Decisions, IncomeShock, Prepayment, Property, Scenario, Shocks
+from engine.household import PEOPLE, Decisions, IncomeShock, Prepayment, Property, Scenario, Shocks
 from engine.loan import instalment
 from engine.market import deterministic
+from engine.purchase import oa_at
 from engine.simulate import simulate
 
 FLOW_IN = ["income_net", "cpf_contrib", "etf_gain", "cpf_interest", "property_gain", "grant"]
@@ -139,7 +140,38 @@ def test_no_pay_or_cpf_contributions_before_the_partner_starts_work(household, p
         update={"gross_monthly_income": 0})}), policy, purchase_month=None).frame
     assert f.loc[3, "take_home"] == pytest.approx(you_only.loc[3, "take_home"])
     assert f.loc[3, "cpf_contrib"] == pytest.approx(you_only.loc[3, "cpf_contrib"])
-    assert f.loc[12, "take_home"] == pytest.approx(base.loc[12, "take_home"])
+    assert (f.loc[:5, "oa_contrib_partner"] == 0).all()
+    assert f.loc[6, "take_home"] == pytest.approx(base.loc[6, "take_home"])
+    # 6 months worked by the first bonus month: half a bonus, so half the bonus CPF
+    salary_oa = f.loc[10, "oa_contrib_partner"]
+    assert f.loc[11, "oa_contrib_partner"] - salary_oa == pytest.approx(
+        (base.loc[11, "oa_contrib_partner"] - base.loc[10, "oa_contrib_partner"]) / 2)
+    for k in PEOPLE:   # the HDB loan rule's OA matches the monthly loop for a late starter too
+        assert oa_at(later.person(k), k, 24, Shocks(), policy.cpf) == pytest.approx(
+            f.loc[23, f"oa_{k}"] + f.loc[24, f"oa_contrib_{k}"])
+
+
+def test_only_cpf_oa_pays_for_the_flat(household, policy):
+    """SA and MA are the same as when renting: every CPF payment comes out of OA."""
+    for loan_type in ("bank", "hdb"):
+        hh = _citizens(household)
+        r = run(hh, policy, purchase_month=6, loan_type=loan_type)
+        rent = run(hh, policy, purchase_month=None).frame
+        for k in PEOPLE:
+            for account in ("sa", "ma"):
+                assert r.frame[f"{account}_{k}"].tolist() == pytest.approx(rent[f"{account}_{k}"].tolist())
+            assert (r.frame[f"oa_{k}"] >= -0.01).all()
+            used = r.frame[f"cpf_used_{k}"].iloc[-1] - r.plan.grant_by.get(k, 0)
+            assert used == pytest.approx(r.upfront[f"cpf_{k}"] + r.frame[f"instalment_cpf_{k}"].sum())
+
+
+def test_rent_rises_every_12_months_until_move_in(household, policy):
+    rising = household.model_copy(update={"rent": 3_000, "rent_growth": 0.05})
+    r = run(rising, policy, purchase_month=20)
+    rent, move_in = r.frame["rent"], r.plan.move_in_month
+    assert rent[0] == rent[11] == 3_000
+    assert rent[12] == pytest.approx(3_150)
+    assert rent[move_in - 1] > 0 and (rent[move_in:] == 0).all()
 
 
 def test_market_crash_hits_etf(household, policy):

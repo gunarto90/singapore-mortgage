@@ -3,7 +3,7 @@ import pytest
 from engine.cpf import band_for
 from engine.household import PEOPLE, Decisions, Property, Scenario, Shocks
 from engine.market import deterministic
-from engine.purchase import household_income, income_at, oa_at, plan_purchase
+from engine.purchase import contributions, household_income, income_at, months_worked, oa_at, plan_purchase
 from engine.simulate import simulate
 
 
@@ -300,7 +300,15 @@ def test_hdb_loan_tenure_over_25_years_is_not_allowed(household, policy):
 def test_no_income_before_the_person_starts_working(make_person):
     p = make_person(gross_monthly_income=10_000, salary_growth=0.05, income_starts_month=12)
     assert income_at(p, 11) == 0
-    assert income_at(p, 12) == pytest.approx(10_500)   # raises still count from today
+    assert income_at(p, 12) == income_at(p, 23) == 10_000   # the profile's salary is the first pay
+    assert income_at(p, 24) == pytest.approx(10_500)
+
+
+def test_bonus_cpf_is_in_proportion_to_the_months_worked(make_person, policy):
+    p = make_person(age=30, gross_monthly_income=6_000, bonus_months=2, income_starts_month=9)
+    assert [months_worked(p, m) for m in (8, 9, 11, 20, 30)] == [0, 1, 3, 12, 12]
+    full, part = (contributions(p, 6_000, 30, policy.cpf, n)[1] for n in (12, 3))
+    assert full.oa == pytest.approx(12_000 * 0.23) and part.oa == pytest.approx(3_000 * 0.23)
 
 
 def _partner_starts(hh, month):
@@ -320,6 +328,7 @@ def test_buying_before_the_partner_starts_work_is_assessed_on_one_income(househo
 
 def test_buying_after_the_partner_starts_work_is_unchanged(household, policy):
     hh = _citizens(household)
+    hh = hh.model_copy(update={"partner": hh.partner.model_copy(update={"salary_growth": 0})})
     now = plan_purchase(scenario(hh, purchase_month=12, loan_type="hdb"), policy)
     later = plan_purchase(scenario(_partner_starts(hh, 12), purchase_month=12, loan_type="hdb"), policy)
     assert later.max_loan.amount == pytest.approx(now.max_loan.amount)
