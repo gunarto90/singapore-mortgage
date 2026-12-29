@@ -271,3 +271,18 @@ def test_prepayment_effect_compares_with_keeping_the_money(household, policy):
 def test_no_prepayment_effect_without_one(household, policy):
     s = scenario(household)
     assert prepayment_effect(s, policy, run(s, policy)[0], [119]) is None
+
+
+@pytest.mark.parametrize("month", [0, 12])
+@pytest.mark.parametrize("oa", [5_000, 90_000])
+@pytest.mark.parametrize("owners", ["solo", "joint"])
+def test_cpf_left_over_is_never_negative_and_cash_pays_what_cpf_cannot(household, policy, month, oa, owners):
+    hh = household.model_copy(update={
+        k: household.person(k).model_copy(update={"cpf_oa": oa}) for k in ("you", "partner")})
+    s = Scenario(household=hh, property=Property(price=800_000),
+                 decisions=Decisions(purchase_month=month, tenure_years=25, owners=owners))
+    result, baseline, _ = run(s, policy)
+    need = money_needed(result, baseline, s)
+    assert need.cpf_available >= need.from_cpf - 0.5
+    assert need.cash_to_pay == pytest.approx(need.cash_only + need.cpf_payable - need.from_cpf)
+    assert (result.frame[["oa_you", "oa_partner"]] >= -1e-6).all().all()   # the simulated balances too

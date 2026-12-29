@@ -147,6 +147,7 @@ def test_plan_page_answers_the_four_questions():
     have = next(d.value for d in at.dataframe if "Used for the purchase" in d.value.columns).set_index("")
     assert list(have.index) == ["Cash", "ETFs", "CPF OA (owners)"]
     assert any("Sell about S$10,200 of ETFs" in c.value for c in at.caption)   # incl. the 1% agent fee default
+    assert any("in cash as your buffer" in c.value for c in at.caption)
     assert any("Buy now or wait?" in i.value for i in at.info)
     cost = next(d.value for d in at.dataframe if "Cost" in d.value.columns).set_index("Cost")
     assert cost.loc["Flat price", "Amount"] == "S$600,000"
@@ -154,7 +155,7 @@ def test_plan_page_answers_the_four_questions():
     paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")
     assert paid.loc["Total", "Amount"] == cost.loc["Total", "Amount"]
     assert paid.loc["Loan", "Amount"] == "S$450,000"
-    when_table = next(d.value for d in at.dataframe if "Cash + ETFs to spare at that date" in d.value.columns)
+    when_table = next(d.value for d in at.dataframe if "Spare after buying" in d.value.columns)
     assert len(when_table) == 11                                      # every 6 months up to 5 years
     versus = when_table["Compared with buying now"]
     assert versus.iloc[0] == "—" and all(v[0] in "+−" for v in versus.iloc[1:])
@@ -224,12 +225,14 @@ def test_notes_are_at_the_bottom_with_dates_not_month_numbers():
 
 def test_question_3_states_its_assumptions_and_question_4_when_savings_recover():
     at = _fresh()
-    assert any(m.label.startswith("Back to S$") for m in at.metric)
+    assert any(c.value.startswith("Plus CPF OA: S$") for c in at.caption)
+    assert not any("Without early repayment" in c.value for c in at.caption)
+    assert any(m.label == "Back to pre-purchase" and "S$" in m.help for m in at.metric)
     assert not any("years later" in m.label for m in at.metric)
-    assert not any(c.value.startswith("**Assumes**") for c in at.caption)   # buying now: nothing to assume
+    assert not any(c.value.startswith("Assumes:") for c in at.caption)   # buying now: nothing to assume
     _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
     assert not at.exception
-    assert any(c.value.startswith("**Assumes** until ") and "keep renting at" in c.value for c in at.caption)
+    assert any(c.value == "Assumes: rent S$3,000, spending S$3,200, pay +3%/yr, ETFs +6.5%/yr." for c in at.caption)
 
 
 def test_paid_by_shows_bank_cash_and_etfs_to_sell_when_todays_money_is_needed():
@@ -249,7 +252,8 @@ def test_plan_page_shows_monthly_saving_and_cpf_until_the_purchase():
     assert not at.exception
     table = next(d.value for d in at.dataframe if "You add per month" in d.value.columns)
     assert list(table[""]) == ["Cash + ETFs", "CPF OA: you", "CPF OA: partner"]
-    assert {"Today", "Growth and interest", "The purchase needs", "Needed per month"} <= set(table.columns)
+    assert {"Today", "Growth and interest", "The purchase needs"} <= set(table.columns)
+    assert "Needed per month" not in table.columns
     assert any("CPF covers each owner's share" in c.value for c in at.caption)
     paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")["Amount"]
     # the example's new savings cover all the cash part: no bank cash or ETFs from today
@@ -260,7 +264,7 @@ def test_plan_page_shows_monthly_saving_and_cpf_until_the_purchase():
     assert sum(amounts[:-1]) == pytest.approx(amounts[-1], abs=len(amounts))   # rows add up to the total
     at.number_input(key="starts_partner").set_value(8).run()
     assert not at.exception
-    assert any("Partner starts working in" in c.value and "averaged over 4 months worked" in c.value for c in at.caption)
+    assert any(c.value.startswith("Assumes: ") and ", partner working from " in c.value for c in at.caption)
 
 
 def test_valuation_follows_a_new_price():
@@ -279,10 +283,25 @@ def test_when_to_buy_compares_with_the_first_feasible_date(tmp_path, monkeypatch
     monkeypatch.setenv("HDB_HOUSEHOLD", str(poor))
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception
-    table = next(d.value for d in at.dataframe if "Cash + ETFs to spare at that date" in d.value.columns)
+    table = next(d.value for d in at.dataframe if "Spare after buying" in d.value.columns)
     versus = table[next(c for c in table.columns if c.startswith("Compared with buying in "))]
     blocked = table["Rating"] == "Not feasible"
     assert blocked.iloc[0] and not blocked.all()
     assert (versus[blocked] == "—").all()
     first = table.index[~blocked][0]
     assert versus[first] == "—" and versus.name == f"Compared with buying in {table.loc[first, 'Buy in']}"
+
+
+@pytest.mark.parametrize("cash, etf, runs_out", [(90_000, 20_000, False), (10_000, 5_000, True)])
+def test_short_of_the_buffer_is_not_the_same_as_unable_to_pay(tmp_path, monkeypatch, cash, etf, runs_out):
+    poor = tmp_path / "household.yaml"
+    poor.write_text(EXAMPLE.read_text().replace("cash: 120000", f"cash: {cash}")
+                    .replace("etf_value: 200000", f"etf_value: {etf}"))
+    monkeypatch.setenv("HDB_HOUSEHOLD", str(poor))
+    at = _fresh()
+    assert not at.exception
+    assert any("short of keeping your full buffer" in w.value for w in at.warning) != runs_out
+    assert any("You can't pay for this" in e.value for e in at.error) == runs_out
+    line = next(c.value for c in at.caption if "of ETFs" in c.value)
+    assert line.startswith(f"**Sell all S${etf:,} of ETFs.** That leaves about S$")
+    assert ("about S$0 of" in line) == runs_out

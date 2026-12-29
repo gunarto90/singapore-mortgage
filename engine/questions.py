@@ -28,6 +28,13 @@ class MoneyNeeded:
     have_cash: float     # cash in the bank
     have_etf: float      # ETF portfolio value
     have_cpf: float      # owners' CPF OA
+    cpf_that_month: float = 0.0   # owners' OA contributions in the purchase month, paid in before the flat is
+
+    @property
+    def cpf_available(self) -> float:
+        """Owners' OA to show against what the purchase uses. When it uses more than the opening balance, the
+        purchase month's contributions paid the difference, so count them: an OA never goes below zero."""
+        return self.have_cpf + (self.cpf_that_month if self.from_cpf > self.have_cpf else 0.0)
 
     @property
     def have_liquid(self) -> float:
@@ -53,6 +60,11 @@ class MoneyNeeded:
     @property
     def cash_needed(self) -> float:
         return self.cash_to_pay + self.buffer
+
+    @property
+    def left_after_paying(self) -> float:
+        """Cash + ETFs left once the purchase is paid, buffer included; negative = the money runs out."""
+        return self.have_liquid - self.cash_to_pay
 
     @property
     def spare_cash(self) -> float:
@@ -241,6 +253,7 @@ def money_needed(result: SimResult, baseline: SimResult, scenario: Scenario) -> 
         have_cash=have_cash,
         have_etf=have_etf,
         have_cpf=have_cpf,
+        cpf_that_month=sum(float(result.frame.loc[m, f"oa_contrib_{k}"]) for k in owners),
     )
 
 
