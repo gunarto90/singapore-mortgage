@@ -191,26 +191,26 @@ def plan_purchase(scenario: Scenario, policy: Policy) -> PurchasePlan:
         p = hh.person(k)
         if m < p.income_starts_month and p.gross_monthly_income > 0:
             who = "You start" if k == "you" else "Your partner starts"
-            warnings.append(f"{who} working {p.income_starts_month - m} months after the purchase: the loan limit "
-                            "and grants were assessed without that income.")
+            warnings.append(f"{who} working {p.income_starts_month - m} months after the purchase, so the loan limit "
+                            "and grants don't count that income.")
     if owners_share < grants.total - 0.5:
-        warnings.append(f"S${grants.total - owners_share:,.0f} of grants belongs to the occupier spouse, who "
-                        "cannot use it: only owners' grant shares pay for the flat.")
+        warnings.append(f"S${grants.total - owners_share:,.0f} of grants can't be used: it belongs to the occupier spouse, and "
+                        "only owners' grants pay for the flat.")
     if usable_grant < owners_share - 0.5:
-        warnings.append(f"Grants capped at the CPF housing limit of S${cpf_limit:,.0f}.")
+        warnings.append(f"Grants are cut to S${cpf_limit:,.0f}, the most CPF can pay for this flat.")
     if usable_grant > grant_used + 0.5:
-        warnings.append(f"S${usable_grant - grant_used:,.0f} of grants unused: grants only pay the price, "
-                        "and nothing is left to pay or borrow.")
+        warnings.append(f"S${usable_grant - grant_used:,.0f} of grants is unused, because the price is already "
+                        "fully paid.")
     change_age = policy.cpf.cpf_change_age
     cpf_payers = [p.age for k, p in owners.items() if d.cpf_for_monthly(k)]
     if cpf_payers and max(cpf_payers) + d.tenure_years > change_age:
         warnings.append(
-            f"Loan runs past {change_age:g} for an owner whose CPF pays the instalment; CPF changes at "
-            f"{change_age:g} are not modelled, so CPF paying the instalment after that is optimistic."
+            f"After age {change_age:g}, CPF may pay less of the instalment than shown here, so plan for more cash. "
+            f"At {change_age:g}, CPF sets part of your savings aside for retirement, which the app doesn't include."
         )
     if cpf_limit < min(price, valuation):
-        warnings.append(f"Remaining lease does not cover the youngest owner to {policy.cpf.lease_cover_age:g}: "
-                        f"CPF use capped at S${cpf_limit:,.0f}.")
+        warnings.append(f"CPF can pay at most S${cpf_limit:,.0f} for this flat, because its lease ends before the "
+                        f"youngest owner turns {policy.cpf.lease_cover_age:g}.")
 
     return PurchasePlan(m, key, move_in, price, valuation, loan, ml, downpayment, cash_downpayment,
                         cpf_limit, out, reasons, warnings, loan_type=d.loan_type, grants=grants,

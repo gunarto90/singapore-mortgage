@@ -185,16 +185,18 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             vl, wl = plan.cpf_limit, plan.cpf_withdrawal_limit
             if w.cpf_limit_left <= 1e-6 and not vl_warned and vl > 0:
                 if wl > vl + 0.5:
-                    warnings.append(f"CPF Valuation Limit (S${vl:,.0f}) reached in month {m}. CPF can go on paying, "
-                                    f"up to the Withdrawal Limit (S${wl:,.0f}), only from OA savings above the Basic "
-                                    "Retirement Sum; cash pays the rest.")
+                    warnings.append(f"Cash may have to pay more of the instalment later: CPF reaches its usual limit "
+                                    f"for this flat (S${vl:,.0f}) in month {m}. After that, CPF can pay up to "
+                                    f"S${wl:,.0f} in total, but only from savings above what you must keep for "
+                                    "retirement.")
                 else:
-                    warnings.append(f"CPF housing limit (Valuation Limit, S${vl:,.0f}) reached in month {m}; cash "
-                                    "pays the rest. An HDB loan cannot use CPF beyond it.")
+                    warnings.append(f"Cash will have to pay the whole instalment later: CPF reaches its limit for this "
+                                    f"flat (S${vl:,.0f}) in month {m}.")
                 events.append("vl_reached")
                 vl_warned = True
             if wl > vl + 0.5 and w.cpf_limit_left <= 1e-6 and w.extra_left <= 1e-6 and not wl_warned:
-                warnings.append(f"CPF Withdrawal Limit (S${wl:,.0f}) reached in month {m}; cash pays the rest.")
+                warnings.append(f"Cash pays the whole instalment once CPF reaches its final limit for this "
+                                f"flat (S${wl:,.0f}) in month {m}.")
                 events.append("wl_reached")
                 wl_warned = True
         if moved_in:

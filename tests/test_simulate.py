@@ -283,7 +283,7 @@ def test_bank_loan_cpf_goes_past_the_valuation_limit_up_to_the_withdrawal_limit(
     vl, wl = r.plan.cpf_limit, r.plan.cpf_withdrawal_limit
     assert wl == pytest.approx(vl * policy.cpf.withdrawal_limit_pct)
     assert vl < _cpf_used(r.frame) <= wl + 1e-6
-    assert any("Valuation Limit" in w and "Withdrawal Limit" in w for w in r.warnings)
+    assert any("usual limit for this flat" in w and "in total" in w for w in r.warnings)
 
 
 def test_no_cpf_past_the_valuation_limit_below_the_basic_retirement_sum(household, policy):

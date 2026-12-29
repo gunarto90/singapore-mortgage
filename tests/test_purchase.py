@@ -139,9 +139,9 @@ def test_short_lease_warns_and_caps_cpf(household, policy):
 
 def test_warning_age_comes_from_policy(household, policy):
     s = scenario(household, purchase_month=0, tenure_years=25)  # owners 32 and 31, CPF pays for both: 32 + 25 = 57
-    assert any("past 55" in w and "whose CPF pays the instalment" in w for w in plan_purchase(s, policy).warnings)
+    assert any("After age 55, CPF may pay less" in w for w in plan_purchase(s, policy).warnings)
     later = policy.model_copy(update={"cpf": policy.cpf.model_copy(update={"cpf_change_age": 60})})
-    assert not any("whose CPF pays" in w for w in plan_purchase(s, later).warnings)
+    assert not any("After age 55" in w for w in plan_purchase(s, later).warnings)
 
 
 def _aged(household, you_age, partner_age):
@@ -154,9 +154,9 @@ def _aged(household, you_age, partner_age):
 def test_age_warning_uses_oldest_owner_whose_cpf_pays(household, policy):
     hh = _aged(household, 45, 30)
     on = scenario(hh, purchase_month=0, tenure_years=20)
-    assert any("whose CPF pays the instalment" in w for w in plan_purchase(on, policy).warnings)
+    assert any("After age 55" in w for w in plan_purchase(on, policy).warnings)
     off = scenario(hh, purchase_month=0, tenure_years=20, cpf_for_monthly_you=False)
-    assert not any("whose CPF pays the instalment" in w for w in plan_purchase(off, policy).warnings)
+    assert not any("After age 55" in w for w in plan_purchase(off, policy).warnings)
 
 
 def test_cov_is_not_paid_twice(household, policy):

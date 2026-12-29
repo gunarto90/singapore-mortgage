@@ -1,5 +1,6 @@
 """Streamlit UI. No rule logic here: it builds a Scenario, calls the engine, and draws the results."""
 
+import math
 import os
 import re
 from datetime import date
@@ -62,6 +63,14 @@ def gap(x: float | None) -> str:
 def yearly(rate: float) -> str:
     """A yearly change, e.g. '+3%/yr' or '+6.5%/yr'."""
     return f"{round(rate * 100, 2):+g}%/yr"
+
+
+def saving_status(saved: float, target: float) -> str:
+    """Average monthly saving against the target, coloured: any shortfall is a deficit; up to S$100 over is on track."""
+    over = saved - target
+    if over < -0.5:
+        return f":red[**deficit {money(-over)}**]"
+    return f":green[**surplus {money(over)}**]" if over >= 100 else ":blue[**on track**]"
 
 
 TODAY = date.today()
@@ -227,8 +236,8 @@ etf_return = whatif_box.number_input(
 household = household.model_copy(update={"etf_return": etf_return})
 prepay_amount = whatif_box.number_input(
     "Pay off part of the loan early (S$, 0 = no)", 0, 2_000_000, 0, 5_000, key="prepay_amount",
-    help="Paid from cash above your emergency buffer, then investments; never from CPF. Compared on the 'Your plan' "
-         "page with keeping that money invested.")
+    help="Paid from cash above your emergency buffer, then investments; never from CPF. Compared in the 'After "
+         "buying' tab with keeping that money invested.")
 prepayment = None
 if prepay_amount:
     prepay_years = whatif_box.number_input("After how many years of the loan?", 0, 29, 3, 1, key="prepay_years",
@@ -349,9 +358,7 @@ END = when(scenario.horizon_months() - 1)   # last month simulated
 st.title("Resale HDB purchase simulator")
 st.caption("Amounts in future dollars unless marked as today's money. Planning estimates, not financial advice.")
 
-plan_tab, policy_tab = st.tabs(["Your plan", "Policy"])
-
-# ---------------- Your plan: the four questions ----------------
+# ---------------- The main answer: always visible, above the tabs ----------------
 COLOUR = {"Comfortable": "green", "Acceptable": "blue", "Stretched": "orange", "Not feasible": "red"}
 
 
@@ -359,47 +366,55 @@ def rated(rating: str) -> str:
     return f":{COLOUR[rating]}[{rating}]"
 
 
-with plan_tab:
-    st.markdown(f"### Buying in {when(purchase_month)}: {rated(summary.rating)}")
-    st.caption(f"**Comfortable**: at least {household.rating.comfortable_liquid_months:g} months of spending "
-               "always in cash + investments, and cash pays at most "
-               f"{household.rating.comfortable_instalment_share:.0%} of take-home pay towards the instalment.")
-    for r in summary.reasons:
-        st.error(r)
-    if summary.warnings:
-        st.caption(f"{len(summary.warnings)} note{'s' if len(summary.warnings) > 1 else ''} at the bottom of "
-                   "this page.")
+st.markdown(f"### Buying in {when(purchase_month)}: {rated(summary.rating)}")
+st.caption(f"**Comfortable**: at least {household.rating.comfortable_liquid_months:g} months of spending "
+           "always in cash + investments, and cash pays at most "
+           f"{household.rating.comfortable_instalment_share:.0%} of take-home pay towards the instalment.")
+for r in summary.reasons:
+    st.error(r)
 
-    # When to buy: the two headline answers go at the top; the table stays in question 1
-    months = [m for m in range(0, 61, 3) if m + 1 < scenario.horizon_months()]
-    worth_month = min(10 * 12 - 1, scenario.horizon_months() - 1)
-    timing = when_to_buy(scenario, P, months, worth_month)
-    best = timing[timing["rating"] == "Comfortable"]
-    if not best.empty:
-        st.success(f"Earliest Comfortable time to buy: **{when(best['month'].min())}**")
+# When to buy: the two headline answers; the table is in its own tab
+months = [m for m in range(0, 61, 3) if m + 1 < scenario.horizon_months()]
+worth_month = min(10 * 12 - 1, scenario.horizon_months() - 1)
+timing = when_to_buy(scenario, P, months, worth_month)
+best = timing[timing["rating"] == "Comfortable"]
+if not best.empty:
+    st.success(f"Earliest Comfortable time to buy: **{when(best['month'].min())}**")
+else:
+    st.warning(f"No Comfortable time to buy before {when(months[-1])} at this price and renovation; "
+               "see the Price tab.")
+feasible = timing[timing["rating"] != "Not feasible"]
+# Net worth is only used to compare dates, in today's money; an infeasible date has nothing to compare
+todays_money = (1 + household.expense_inflation) ** ((worth_month + 1) / 12)
+reference = None if feasible.empty else feasible.iloc[0]
+if len(feasible) > 1:
+    top_row = feasible.loc[feasible["net_worth"].idxmax()]
+    last_row = feasible.iloc[-1]
+    if top_row["month"] == last_row["month"]:
+        st.info(f"**Waiting pays off**: buying in {when(top_row['month'])} leaves you the most by "
+                f"{when(worth_month)}.")
     else:
-        st.warning(f"No Comfortable time to buy before {when(months[-1])} at this price and renovation; "
-                   "see question 2.")
-    feasible = timing[timing["rating"] != "Not feasible"]
-    # Net worth is only used to compare dates, in today's money; an infeasible date has nothing to compare
-    todays_money = (1 + household.expense_inflation) ** ((worth_month + 1) / 12)
-    reference = None if feasible.empty else feasible.iloc[0]
-    if len(feasible) > 1:
-        top_row = feasible.loc[feasible["net_worth"].idxmax()]
-        last_row = feasible.iloc[-1]
-        if top_row["month"] == last_row["month"]:
-            st.info(f"**Waiting pays off**: buying in {when(top_row['month'])} leaves you the most by "
-                    f"{when(worth_month)}.")
-        else:
-            st.info(f"**Buy now or wait?** Buying in {when(top_row['month'])} leaves you the most by "
-                    f"{when(worth_month)}: "
-                    f"{money((top_row['net_worth'] - last_row['net_worth']) / todays_money)} more than "
-                    f"waiting until {when(last_row['month'])}.")
+        st.info(f"**Buy now or wait?** Buying in {when(top_row['month'])} leaves you the most by "
+                f"{when(worth_month)}: "
+                f"{money((top_row['net_worth'] - last_row['net_worth']) / todays_money)} more than "
+                f"waiting until {when(last_row['month'])}.")
 
-    # What the flat costs, and what pays for it
+if summary.warnings:
+    with st.expander(f"Notes ({len(summary.warnings)})"):
+        for w in summary.warnings:
+            st.warning(dated(w))
+
+NO_PLAN = "Nothing to show: this purchase isn't possible. See the reason at the top."
+cost_tab, when_tab, price_tab, need_tab, after_tab, policy_tab = st.tabs(
+    ["Cost", "When to buy", "Price", "Money needed", "After buying", "Policy"])
+
+# ---------------- Cost: what the flat costs, and what pays for it ----------------
+with cost_tab:
     need = money_needed(result, baseline, scenario)
     cost = costs(result, need)
-    if cost is not None:
+    if cost is None:
+        st.info(NO_PLAN)
+    else:
         st.subheader("What the flat costs")
         st.metric(f"Total cost, buying in {when(purchase_month)}", money(cost.total),
                   help="Flat price plus stamp duty, fees, renovation and moving.")
@@ -465,8 +480,9 @@ with plan_tab:
         st.caption("CPF pays until the OA runs dry or hits a CPF limit (see Notes); cash pays the rest. "
                    "'Whole loan' = every instalment added up.")
 
-    # 1. When to buy
-    st.subheader("1. When should you buy?")
+# ---------------- When to buy ----------------
+with when_tab:
+    st.subheader("When should you buy?")
     if reference is None:
         versus, compared = "Compared with buying now", ["—"] * len(timing)
     else:
@@ -485,8 +501,9 @@ with plan_tab:
     st.caption("Cash + investments: spare excludes your emergency buffer, lowest includes it. Compared = by "
                f"{when(worth_month)}, in today's money.")
 
-    # 2. Price and renovation
-    st.subheader("2. Can you afford a pricier flat, or should you look cheaper?")
+# ---------------- Price and renovation ----------------
+with price_tab:
+    st.subheader("Can you afford a pricier flat, or should you look cheaper?")
     reno_now = scenario.property.renovation_total
     top_price = max_price(scenario, P, renovation=reno_now)
     if top_price is None:
@@ -511,9 +528,12 @@ with plan_tab:
     st.caption(f"Rating if you buy in {when(purchase_month)}: today's price (columns) by renovation budget "
                "(rows).")
 
-    # 3. Money needed by the purchase date
-    st.subheader(f"3. How much money do you need by {when(purchase_month)}?")
-    if need is not None:
+# ---------------- Money needed by the purchase date ----------------
+with need_tab:
+    st.subheader(f"How much money do you need by {when(purchase_month)}?")
+    if need is None:
+        st.info(NO_PLAN)
+    else:
         if need.spare_cash >= 0:
             st.success(f"You can spend up to **{money(need.spare_cash)}** of cash + investments before "
                        f"{when(purchase_month)} and still buy, buffer intact.")
@@ -569,13 +589,14 @@ with plan_tab:
                     help="Cash includes the emergency buffer you keep. Investments = how much to sell.")})
             lq = plan_ahead.liquid
             need_lq = lq.needed_per_month(plan_ahead.liquid_target)
-            on_track = f"on track: {money(lq.added_per_month)}"
-            st.caption(f"**Cash + investments:** save at least **{money(need_lq)} a month** ({on_track})."
-                       if need_lq > 0 else
-                       f"**Cash + investments:** already enough ({on_track} a month).")
+            st.markdown(f"**Cash + investments:** target {money(need_lq)} a month "
+                        f"({saving_status(lq.added_per_month, need_lq)})",
+                        help=f"You'll save {money(lq.added_per_month)} a month on average until "
+                             f"{when(purchase_month)}. The target pays for the flat and keeps your full buffer.")
             short = any(b.needed_per_month(plan_ahead.cpf_target_by[k]) > b.added_per_month + 0.5
                         for k, b in plan_ahead.cpf_by.items())
-            st.caption("**CPF:** " + ("falls short; cash pays the rest." if short else "covers each owner's share."))
+            st.markdown("**CPF:** " + (":orange[falls short; cash pays the rest]" if short else
+                                       ":green[covers each owner's share]"))
 
         if purchase_month:
             hh = household
@@ -588,22 +609,32 @@ with plan_tab:
             st.caption(f"Assumes: rent {money(hh.rent)}, spending {money(hh.monthly_expenses)}, {pay}, "
                        f"investments {yearly(hh.etf_return)}{starting}.")
 
-    # 4. Money left after buying: without any early repayment, which has its own section below
+# ---------------- After buying: what is left, without any early repayment (its own section below) ----------------
+with after_tab:
     plain = run(without_prepayment(scenario), P)[0] if prepayment is not None else result
     left = money_left(plain, need.have_liquid if need is not None else None)
-    st.subheader("4. How much is left after buying?")
-    if left is not None:
-        c = st.columns(3)
-        c[0].metric(f"After moving in ({when(left.move_in_month)})", money(left.after_move_in),
-                    help="Cash + investments, both of you.")
-        c[0].caption(f"Plus CPF OA: {money(left.after_move_in_cpf)}")
-        c[1].metric(f"Lowest point ({when(left.lowest_month)})", money(left.lowest),
-                    help="Cash + investments, both of you.")
-        if left.before is not None:
-            c[2].metric("Back to pre-purchase",
-                        when(left.recovered_month) if left.recovered_month is not None else f"Not by {END}",
-                        help=f"When cash + investments are back to the {money(left.before)} you had "
-                             "just before buying.")
+    st.subheader("How much is left after buying?")
+    if left is None:
+        st.info(NO_PLAN)
+    else:
+        def balances(row) -> list[str]:
+            cash, invested = float(row["cash"]), float(row["etf"])
+            return [money(cash), money(invested), money(cash + invested), money(row["oa_you"] + row["oa_partner"])]
+
+        hh = household
+        before = (baseline.frame.loc[purchase_month - 1] if purchase_month else
+                  {"cash": hh.cash, "etf": hh.etf_value, "oa_you": hh.you.cpf_oa, "oa_partner": hh.partner.cpf_oa})
+        stages = {"Just before buying": [when(purchase_month), *balances(before)]}
+        after = {"After moving in": left.move_in_month, "Lowest point": left.lowest_month,
+                 "Back to pre-purchase": left.recovered_month}
+        for label, m in sorted(after.items(), key=lambda x: math.inf if x[1] is None else x[1]):   # in date order
+            stages[label] = ([f"Not by {END}", *["—"] * 4] if m is None else
+                             [when(m), *balances(plain.frame.loc[m])])
+        st.dataframe(pd.DataFrame([[k, *v] for k, v in stages.items()],
+                                  columns=["", "When", "Cash", "Investments", "Cash + investments", "CPF OA"]),
+                     hide_index=True, height=table_height(len(stages)))
+        st.caption("Both of you together. Lowest and back to pre-purchase go by cash + investments; CPF OA can pay "
+                   "the instalment, but not daily costs.")
         if prepayment is not None:
             st.caption("Without early repayment (see below).")
 
@@ -655,11 +686,6 @@ with plan_tab:
             st.info(text[0].upper() + text[1:] + ".")
             st.caption(f"Against keeping that money invested at {household.etf_return:.1%} a year. Paying off "
                        "earns the loan rate, guaranteed; investments may earn more but can fall.")
-
-    if summary.warnings:
-        st.subheader("Notes")
-        for w in summary.warnings:
-            st.warning(dated(w))
 
 # ---------------- Policy: the rules behind the answers ----------------
 with policy_tab:

@@ -13,9 +13,8 @@ uv run streamlit run app.py      # serves http://127.0.0.1:8501 (open it in your
 uv run pytest                    # tests use the synthetic example only
 ```
 
-- The **Your plan** tab answers four questions: when to buy, what price and renovation you can afford, how much
-  cash and CPF you need by the purchase date, and what is left after buying. The **Policy**
-  tab shows the rules behind them.
+- The rating and whether to buy now or wait stay at the top. The tabs answer the rest: **Cost**, **When to buy**,
+  **Price** (and renovation), **Money needed** by the purchase date, and **After buying**. **Policy** shows the rules.
 - On first run the app shows made-up example numbers. Click **Set up your profile** to enter your own; they are saved
   to `private_data/household.yaml` (git-ignored, never leaves this computer) and loaded every time after that.
   Use **Edit your profile** in the sidebar to change them, or edit the file directly.

@@ -132,15 +132,15 @@ def test_plan_page_survives_short_horizon(tmp_path, monkeypatch):
 def test_plan_page_answers_the_four_questions():
     at = _fresh()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Your plan", "Policy"]
+    assert [t.label for t in at.tabs] == ["Cost", "When to buy", "Price", "Money needed", "After buying", "Policy"]
     assert "checked_on" in at.code[0].value
     heads = [s.value for s in at.subheader]
     assert heads[:6] == ["What the flat costs",
                          "Monthly instalment",
-                         "1. When should you buy?",
-                         "2. Can you afford a pricier flat, or should you look cheaper?",
-                         f"3. How much money do you need by {heads[4].split('by ', 1)[1]}",
-                         "4. How much is left after buying?"]
+                         "When should you buy?",
+                         "Can you afford a pricier flat, or should you look cheaper?",
+                         f"How much money do you need by {heads[4].split('by ', 1)[1]}",
+                         "How much is left after buying?"]
     pays = next(d.value for d in at.dataframe if "Whole loan" in d.value.columns).set_index("")
     assert list(pays.index) == ["From your CPF OA", "From your partner's CPF OA", "From cash", "Total"]
     assert pays.loc["From your CPF OA", "First month"] == pays.loc["From your partner's CPF OA", "First month"]
@@ -162,7 +162,14 @@ def test_plan_page_answers_the_four_questions():
     assert not any(c.startswith("Net worth") for c in when_table.columns)
     grid = next(d.value for d in at.dataframe if d.value.index.name == "Renovation ↓ / Price →")
     assert "S$50,000" in grid.index and "S$600,000" in grid.columns
-    assert any(m.label.startswith("After moving in") for m in at.metric)
+    left = _money_left(at)
+    assert list(left.index) == ["Just before buying", "Lowest point", "After moving in", "Back to pre-purchase"]
+    assert list(left.loc["Just before buying"])[1:] == ["S$120,000", "S$200,000", "S$320,000", "S$160,000"]
+
+    def total(stage):
+        return int(left.loc[stage, "Cash + investments"].replace("S$", "").replace(",", ""))
+    assert total("Lowest point") <= total("After moving in") < total("Just before buying")
+    assert total("Back to pre-purchase") >= total("Just before buying")
     assert any("the most you can pay and stay Comfortable" in s.value for s in at.success)
 
 
@@ -187,8 +194,8 @@ def test_partner_starting_work_after_the_purchase_warns():
     assert any(c.value.startswith("Partner: first pay in ") for c in at.sidebar.caption)
 
 
-def _money_left(at: AppTest) -> list[str]:
-    return [m.value for m in at.metric if m.label.startswith(("After moving in", "Lowest point", "Back to "))]
+def _money_left(at: AppTest):
+    return next(d.value for d in at.dataframe if "CPF OA" in d.value.columns).set_index("")
 
 
 def test_money_left_after_buying_ignores_the_early_repayment():
@@ -197,7 +204,7 @@ def test_money_left_after_buying_ignores_the_early_repayment():
     at.number_input(key="prepay_amount").set_value(50_000).run()
     at.number_input(key="prepay_years").set_value(1).run()   # inside the 5 years shown
     assert not at.exception
-    assert _money_left(at) == before and len(before) == 3
+    assert _money_left(at).equals(before)
     assert any("Without early repayment" in c.value for c in at.caption)
 
 
@@ -214,25 +221,25 @@ def test_early_repayment_what_if_compares_with_keeping_the_money():
     assert any(c.value.startswith("First early repayment in ") for c in at.sidebar.caption)
 
 
-def test_notes_are_at_the_bottom_with_dates_not_month_numbers():
+def test_notes_are_folded_away_with_dates_not_month_numbers():
     at = _fresh()
-    assert any(h.value == "Notes" for h in at.subheader)
-    assert any("at the bottom of this page" in c.value for c in at.caption)
-    limit = [w.value for w in at.warning if "Valuation Limit" in w.value]
+    notes = next(e for e in at.expander if e.label.startswith("Notes ("))
+    assert len(notes.warning) == int(notes.label[7:-1])
+    assert not any("at the bottom of this page" in c.value for c in at.caption)
+    limit = [w.value for w in at.warning if "usual limit for this flat" in w.value]
     assert limit and not any(re.search(r"\bin month \d", v) for v in limit)
-    assert re.search(r"reached in [A-Z][a-z]{2} \d{4}", limit[0])
+    assert re.search(r"\) in [A-Z][a-z]{2} \d{4}", limit[0])
 
 
 def test_question_3_states_its_assumptions_and_question_4_when_savings_recover():
     at = _fresh()
-    assert any(c.value.startswith("Plus CPF OA: S$") for c in at.caption)
     assert not any("Without early repayment" in c.value for c in at.caption)
-    assert any(m.label == "Back to pre-purchase" and "S$" in m.help for m in at.metric)
+    assert _money_left(at).loc["Back to pre-purchase", "When"] != "—"
     assert not any("years later" in m.label for m in at.metric)
     assert not any(c.value.startswith("Assumes:") for c in at.caption)   # buying now: nothing to assume
     _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
     assert not at.exception
-    assert any(c.value == "Assumes: rent S$3,000, spending S$3,200, pay +3%/yr, investments +6.5%/yr." for c in at.caption)
+    assert "Assumes: rent S$3,000, spending S$3,200, pay +3%/yr, investments +6.5%/yr." in [c.value for c in at.caption]
 
 
 def test_paid_by_shows_bank_cash_and_etfs_to_sell_when_todays_money_is_needed():
@@ -254,9 +261,9 @@ def test_plan_page_shows_monthly_saving_and_cpf_until_the_purchase():
     assert list(table[""]) == ["Cash", "Investments", "CPF OA: you", "CPF OA: partner"]
     assert {"Today", "Growth and interest", "The purchase needs"} <= set(table.columns)
     assert "Needed per month" not in table.columns
-    lines = [c.value for c in at.caption]
-    assert "**CPF:** covers each owner's share." in lines                       # cash and CPF on their own lines
-    assert any(v.startswith("**Cash + investments:** ") and "CPF" not in v for v in lines)
+    lines = [m.value for m in at.markdown]                                      # cash and CPF on their own lines
+    assert "**CPF:** :green[covers each owner's share]" in lines
+    assert any(v.startswith("**Cash + investments:** target S$") and ":green[**surplus S$" in v for v in lines)
     paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")["Amount"]
     # the example's new savings cover all the cash part: no bank cash or investments from today
     assert {"Your CPF: today", "Your CPF: new contributions", "Your CPF: interest", "New savings"} <= set(paid.index)
@@ -307,3 +314,29 @@ def test_short_of_the_buffer_is_not_the_same_as_unable_to_pay(tmp_path, monkeypa
     line = next(c.value for c in at.caption if "of investments" in c.value)
     assert line.startswith(f"**Sell all S${etf:,} of investments.** That leaves about S$")
     assert ("about S$0 of" in line) == runs_out
+
+
+def test_every_tab_says_something_when_the_purchase_is_not_possible():
+    at = _fresh()
+    _by_label(at.sidebar.selectbox, "Partner: residency").set_value("foreigner").run()   # a foreigner cannot own
+    assert not at.exception
+    for tab in at.tabs:
+        assert tab.info or tab.dataframe or tab.code, tab.label
+
+
+def test_main_answer_stays_above_the_tabs():
+    at = _fresh()
+    inside = [e.value for tab in at.tabs for e in [*tab.success, *tab.info]]
+    headline = [e.value for e in [*at.success, *at.info]
+                if "Earliest Comfortable" in e.value or "Buy now or wait?" in e.value]
+    assert len(headline) == 2 and not set(headline) & set(inside)
+
+
+def test_saving_below_the_target_is_a_red_deficit():
+    at = _fresh()
+    _by_label(at.sidebar.number_input, "Price today (S$)").set_value(1_800_000)
+    _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
+    assert not at.exception
+    line = next(m.value for m in at.markdown if m.value.startswith("**Cash + investments:** target S$"))
+    assert ":red[**deficit S$" in line
+    assert "**CPF:** :orange[falls short; cash pays the rest]" in [m.value for m in at.markdown]
