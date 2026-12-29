@@ -131,14 +131,14 @@ def profile_form(start: Household) -> None:
         c = st.columns(3)
         money_in = dict(
             cash=c[0].number_input("Cash savings (S$)", 0, 10_000_000, int(start.cash), 1_000, key="pf_cash"),
-            etf_value=c[1].number_input("ETF investments (S$)", 0, 10_000_000, int(start.etf_value), 1_000,
-                                        key="pf_etf"),
+            etf_value=c[1].number_input("Investments (S$)", 0, 10_000_000, int(start.etf_value), 1_000,
+                                        key="pf_etf", help="ETFs, shares, funds: anything you could sell."),
             monthly_expenses=c[2].number_input("Living costs per month, excl. rent (S$)", 0, 100_000,
                                                int(start.monthly_expenses), 100, key="pf_expenses"),
             rent=c[0].number_input("Rent per month now (S$)", 0, 50_000, int(start.rent), 100, key="pf_rent"),
             buffer_months=c[1].number_input("Cash buffer to keep (months of spending)", 0.0, 36.0,
                                             float(start.buffer_months), 1.0, key="pf_buffer"),
-            etf_return=c[2].number_input("Expected ETF return per year (%)", -10.0, 20.0, start.etf_return * 100,
+            etf_return=c[2].number_input("Expected investment return (%/yr)", -10.0, 20.0, start.etf_return * 100,
                                          0.5, key="pf_etf_return") / 100,
         )
         saved = st.form_submit_button("Save profile", type="primary")
@@ -221,13 +221,13 @@ for key, label in (("you", "You"), ("partner", "Partner")):
 household = household.model_copy(update={
     k: household.person(k).model_copy(update={"income_starts_month": starts[k]}) for k in starts})
 etf_return = whatif_box.number_input(
-    "ETF return per year (%)", -10.0, 20.0, round(household.etf_return * 100, 2), 0.5, key="whatif_etf_return",
-    help="Starts at your profile's value. A higher return makes waiting (and keeping ETFs invested) look better."
+    "Investment return per year (%)", -10.0, 20.0, round(household.etf_return * 100, 2), 0.5, key="whatif_etf_return",
+    help="Starts at your profile's value. A higher return makes waiting (and staying invested) look better."
 ) / 100
 household = household.model_copy(update={"etf_return": etf_return})
 prepay_amount = whatif_box.number_input(
     "Pay off part of the loan early (S$, 0 = no)", 0, 2_000_000, 0, 5_000, key="prepay_amount",
-    help="Paid from cash above your emergency buffer, then ETFs; never from CPF. Compared on the 'Your plan' "
+    help="Paid from cash above your emergency buffer, then investments; never from CPF. Compared on the 'Your plan' "
          "page with keeping that money invested.")
 prepayment = None
 if prepay_amount:
@@ -362,7 +362,7 @@ def rated(rating: str) -> str:
 with plan_tab:
     st.markdown(f"### Buying in {when(purchase_month)}: {rated(summary.rating)}")
     st.caption(f"**Comfortable**: at least {household.rating.comfortable_liquid_months:g} months of spending "
-               "always in cash + ETFs, and cash pays at most "
+               "always in cash + investments, and cash pays at most "
                f"{household.rating.comfortable_instalment_share:.0%} of take-home pay towards the instalment.")
     for r in summary.reasons:
         st.error(r)
@@ -371,7 +371,7 @@ with plan_tab:
                    "this page.")
 
     # When to buy: the two headline answers go at the top; the table stays in question 1
-    months = [m for m in range(0, 61, 6) if m + 1 < scenario.horizon_months()]
+    months = [m for m in range(0, 61, 3) if m + 1 < scenario.horizon_months()]
     worth_month = min(10 * 12 - 1, scenario.horizon_months() - 1)
     timing = when_to_buy(scenario, P, months, worth_month)
     best = timing[timing["rating"] == "Comfortable"]
@@ -412,7 +412,7 @@ with plan_tab:
         paid = dict(cost.paid_by)
         ahead = saving_plan(baseline, scenario, need)
         if ahead.months:
-            # Buying later: split CPF and cash + ETFs into today's money, what is added before then, and growth
+            # Buying later: split CPF and cash + investments into today's money, what is added before then, and growth
             cpf_pots = {"Your CPF": ahead.cpf_by.get("you"), "Partner's CPF": ahead.cpf_by.get("partner")}
             for name, pot in cpf_pots.items():
                 amount = paid.pop(f"{name} OA")
@@ -420,11 +420,11 @@ with plan_tab:
                     src = by_source(amount, pot)
                     paid.update({f"{name}: today": src.today, f"{name}: new contributions": src.added,
                                  f"{name}: interest": src.growth})
-            liquid = paid.pop("Cash") + paid.pop("ETFs to sell")
+            liquid = paid.pop("Cash") + paid.pop("Investments to sell")
             src = by_source(liquid, ahead.liquid)
             now = today_split(src.today, household.cash, household.etf_value, need.buffer)
-            paid.update({"Bank cash": now.cash, "ETFs to sell": now.etf, "Emergency buffer": now.buffer,
-                         "New savings": src.added, "ETF growth": src.growth})
+            paid.update({"Bank cash": now.cash, "Investments to sell": now.etf, "Emergency buffer": now.buffer,
+                         "New savings": src.added, "Investment growth": src.growth})
         paid = {k: v for k, v in paid.items() if v > 0.5}
         c[1].dataframe(pd.DataFrame({"Paid by": [*paid, "Total"],
                                      "Amount": [money(v) for v in [*paid.values(), cost.total]]}),
@@ -482,7 +482,7 @@ with plan_tab:
         "Lowest savings": timing["lowest"].map(money),
         versus: compared,
     }), hide_index=True, height=table_height(len(timing)))
-    st.caption("Cash + ETFs: spare excludes your emergency buffer, lowest includes it. Compared = by "
+    st.caption("Cash + investments: spare excludes your emergency buffer, lowest includes it. Compared = by "
                f"{when(worth_month)}, in today's money.")
 
     # 2. Price and renovation
@@ -493,9 +493,9 @@ with plan_tab:
         st.warning(f"No price from S$100,000 is Comfortable in {when(purchase_month)} with "
                    f"{money(reno_now)} of renovation.")
     else:
-        gap = top_price - price
-        verdict = (f"{money(gap)} more than the price you entered" if gap >= 0
-                   else f"look about {money(-gap)} cheaper than the price you entered")
+        margin = top_price - price
+        verdict = (f"{money(margin)} more than the price you entered" if margin >= 0
+                   else f"look about {money(-margin)} cheaper than the price you entered")
         about = "at least" if top_price >= 2_000_000 else "about"
         st.success(f"With {money(reno_now)} of renovation, the most you can pay and stay Comfortable is "
                    f"{about} **{money(top_price)}** (today's price): {verdict}.")
@@ -515,7 +515,7 @@ with plan_tab:
     st.subheader(f"3. How much money do you need by {when(purchase_month)}?")
     if need is not None:
         if need.spare_cash >= 0:
-            st.success(f"You can spend up to **{money(need.spare_cash)}** of cash + ETFs before "
+            st.success(f"You can spend up to **{money(need.spare_cash)}** of cash + investments before "
                        f"{when(purchase_month)} and still buy, buffer intact.")
         elif need.left_after_paying >= 0:
             st.warning(f"**{money(-need.spare_cash)}** short of keeping your full buffer in {when(purchase_month)}.")
@@ -525,50 +525,57 @@ with plan_tab:
         have = [need.have_cash, need.have_etf, need.cpf_available]
         used = [need.cash_to_use, need.etf_to_sell, need.from_cpf]
         st.dataframe(pd.DataFrame({
-            "": ["Cash", "ETFs", "CPF OA (owners)"],
+            "": ["Cash", "Investments", "CPF OA (owners)"],
             f"You will have by {when(purchase_month)}": [money(v) for v in have],
             "Used for the purchase": [money(v) for v in used],
             "Left over": [money(h - u) for h, u in zip(have, used)],
         }), hide_index=True)
         if need.spare_cash < 0:
-            sell = f"**Sell all {money(need.etf_to_sell)} of ETFs.** " if need.etf_to_sell > 0.5 else ""
+            sell = f"**Sell all {money(need.etf_to_sell)} of investments.** " if need.etf_to_sell > 0.5 else ""
             st.caption(f"{sell}That leaves about {money(max(0.0, need.left_after_paying))} of your "
                        f"{money(need.buffer)} buffer.")
         elif need.etf_to_sell > 0.5:
-            st.caption(f"**Sell about {money(need.etf_to_sell)} of ETFs**; keep {money(need.buffer)} in cash as "
+            st.caption(f"**Sell about {money(need.etf_to_sell)} of investments**; keep {money(need.buffer)} in cash as "
                        "your buffer.")
         else:
-            st.caption(f"**No ETFs to sell**: cash above your {money(need.buffer)} buffer covers it.")
+            st.caption(f"**No investments to sell**: cash above your {money(need.buffer)} buffer covers it.")
 
         st.markdown(f"**How you get there: saving and CPF from now until {when(purchase_month)}**")
         plan_ahead = ahead
         if plan_ahead.months == 0:
             st.caption("Buying now: nothing to save; it all comes from what you have today.")
         else:
-            pots = {"Cash + ETFs": (plan_ahead.liquid, plan_ahead.liquid_target)}
+            pots = {"Cash": (plan_ahead.cash, plan_ahead.cash_target),
+                    "Investments": (plan_ahead.etf, plan_ahead.etf_target)}
             for k, pot in plan_ahead.cpf_by.items():
                 pots[f"CPF OA: {'you' if k == 'you' else 'partner'}"] = (pot, plan_ahead.cpf_target_by[k])
 
+            moved = {"Moved between cash and investments": [gap(b.moved) if abs(b.moved) > 0.5 else "—"
+                                                     for b, _ in pots.values()]}
             st.dataframe(pd.DataFrame({
                 "": list(pots),
                 "Today": [money(b.today) for b, _ in pots.values()],
                 "You add per month": [money(b.added_per_month) for b, _ in pots.values()],
                 f"Added by {when(purchase_month)}": [money(b.added) for b, _ in pots.values()],
+                **(moved if abs(plan_ahead.etf.moved) > 0.5 else {}),
                 "Growth and interest": [money(b.growth) for b, _ in pots.values()],
                 f"By {when(purchase_month)}": [money(b.by_then) for b, _ in pots.values()],
                 "The purchase needs": [money(t) for _, t in pots.values()],
-            }), hide_index=True, column_config={"You add per month": st.column_config.TextColumn(
-                help="Cash + ETFs: take-home pay after rent and spending. CPF OA: contributions, averaged over the "
-                     "months worked.")})
+            }), hide_index=True, height=table_height(len(pots)), column_config={
+                "You add per month": st.column_config.TextColumn(
+                    help="Take-home pay after rent and spending. It fills your cash buffer first; the rest is "
+                         "invested. CPF OA: contributions, averaged over the months worked."),
+                "The purchase needs": st.column_config.TextColumn(
+                    help="Cash includes the emergency buffer you keep. Investments = how much to sell.")})
             lq = plan_ahead.liquid
             need_lq = lq.needed_per_month(plan_ahead.liquid_target)
-            lines = [f"Save at least **{money(need_lq)} a month** (on track: {money(lq.added_per_month)})."
-                     if need_lq > 0 else
-                     f"Cash + ETFs: already enough (on track to save {money(lq.added_per_month)} a month)."]
+            on_track = f"on track: {money(lq.added_per_month)}"
+            st.caption(f"**Cash + investments:** save at least **{money(need_lq)} a month** ({on_track})."
+                       if need_lq > 0 else
+                       f"**Cash + investments:** already enough ({on_track} a month).")
             short = any(b.needed_per_month(plan_ahead.cpf_target_by[k]) > b.added_per_month + 0.5
                         for k, b in plan_ahead.cpf_by.items())
-            lines.append("CPF falls short; cash pays the rest." if short else "CPF covers each owner's share.")
-            st.caption(" ".join(lines))
+            st.caption("**CPF:** " + ("falls short; cash pays the rest." if short else "covers each owner's share."))
 
         if purchase_month:
             hh = household
@@ -579,7 +586,7 @@ with plan_tab:
                                f"{when(hh.person(k).income_starts_month)}"
                                for k in PEOPLE if hh.person(k).income_starts_month)
             st.caption(f"Assumes: rent {money(hh.rent)}, spending {money(hh.monthly_expenses)}, {pay}, "
-                       f"ETFs {yearly(hh.etf_return)}{starting}.")
+                       f"investments {yearly(hh.etf_return)}{starting}.")
 
     # 4. Money left after buying: without any early repayment, which has its own section below
     plain = run(without_prepayment(scenario), P)[0] if prepayment is not None else result
@@ -588,14 +595,15 @@ with plan_tab:
     if left is not None:
         c = st.columns(3)
         c[0].metric(f"After moving in ({when(left.move_in_month)})", money(left.after_move_in),
-                    help="Cash + ETFs, both of you.")
+                    help="Cash + investments, both of you.")
         c[0].caption(f"Plus CPF OA: {money(left.after_move_in_cpf)}")
         c[1].metric(f"Lowest point ({when(left.lowest_month)})", money(left.lowest),
-                    help="Cash + ETFs, both of you.")
+                    help="Cash + investments, both of you.")
         if left.before is not None:
             c[2].metric("Back to pre-purchase",
                         when(left.recovered_month) if left.recovered_month is not None else f"Not by {END}",
-                        help=f"When cash + ETFs are back to the {money(left.before)} you had just before buying.")
+                        help=f"When cash + investments are back to the {money(left.before)} you had "
+                             "just before buying.")
         if prepayment is not None:
             st.caption("Without early repayment (see below).")
 
@@ -623,9 +631,9 @@ with plan_tab:
                 c[2].metric("Instalment after", money(effect.instalment_after),
                             f"from {money(effect.instalment_before)}", delta_color="off")
             rows = {"Cash (that month's savings)": effect.from_cash,
-                    "ETFs sold": effect.from_etf + effect.etf_fees}
+                    "Investments sold": effect.from_etf + effect.etf_fees}
             uses = {"Paid off the loan": effect.prepaid, "Early-repayment penalty": effect.penalties,
-                    "ETF selling fees": effect.etf_fees}
+                    "Investment selling fees": effect.etf_fees}
             c = st.columns(2)
             c[0].dataframe(pd.DataFrame({"Paid from": [*rows, "Total"],
                                          "Amount": [money(v) for v in [*rows.values(), sum(rows.values())]]}),
@@ -634,7 +642,7 @@ with plan_tab:
             c[1].dataframe(pd.DataFrame({"Used for": [*uses, "Total"],
                                          "Amount": [money(v) for v in [*uses.values(), sum(uses.values())]]}),
                            hide_index=True)
-            st.caption("Cash above your buffer goes first, then ETFs; the buffer is never used.")
+            st.caption("Cash above your buffer goes first, then investments; the buffer is never used.")
             if effect.penalties > 0.5:
                 st.caption(f"The {money(effect.penalties)} penalty is for repaying in a bank loan's lock-in "
                            "(the fixed-rate period); wait until it ends to avoid it.")
@@ -645,8 +653,8 @@ with plan_tab:
                 verdict.append(f"by {when(m)}, **{side}** leaves you {money(abs(gain))} better off")
             text = "; ".join(verdict)
             st.info(text[0].upper() + text[1:] + ".")
-            st.caption(f"Against keeping that money in ETFs at {household.etf_return:.1%} a year. Paying off "
-                       "earns the loan rate, guaranteed; ETFs may earn more but can fall.")
+            st.caption(f"Against keeping that money invested at {household.etf_return:.1%} a year. Paying off "
+                       "earns the loan rate, guaranteed; investments may earn more but can fall.")
 
     if summary.warnings:
         st.subheader("Notes")

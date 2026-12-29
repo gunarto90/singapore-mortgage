@@ -1,7 +1,7 @@
 # Singapore resale HDB purchase simulator
 
 A local simulator for buying a resale HDB flat with a bank or HDB loan, as one owner or two. It helps you decide
-when to buy, what you can afford, and how CPF, cash and ETFs pay for it.
+when to buy, what you can afford, and how CPF, cash and investments pay for it.
 
 Scope: first-time couples who are Singapore citizens, permanent residents (PRs), or a citizen + PR mix. Residency
 sets the ABSD rate, whether an HDB loan is allowed, and the Family, Enhanced (EHG) and Proximity housing grants.

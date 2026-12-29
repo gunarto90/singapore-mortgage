@@ -72,7 +72,7 @@ def test_costs_split_cash_and_etfs_as_advised(household, policy):
     result, baseline, _ = run(s, policy)
     need = money_needed(result, baseline, s)
     c = costs(result, need)
-    assert c.paid_by["ETFs to sell"] == pytest.approx(need.etf_to_sell)
+    assert c.paid_by["Investments to sell"] == pytest.approx(need.etf_to_sell)
     assert sum(c.paid_by.values()) == pytest.approx(c.total)
 
 
@@ -286,3 +286,22 @@ def test_cpf_left_over_is_never_negative_and_cash_pays_what_cpf_cannot(household
     assert need.cpf_available >= need.from_cpf - 0.5
     assert need.cash_to_pay == pytest.approx(need.cash_only + need.cpf_payable - need.from_cpf)
     assert (result.frame[["oa_you", "oa_partner"]] >= -1e-6).all().all()   # the simulated balances too
+
+
+@pytest.mark.parametrize("cash, etf, spending", [
+    (120_000, 200_000, 3_200),   # more cash than the buffer: the excess moves to ETFs
+    (5_000, 50_000, 3_200),      # less than the buffer: savings fill it first
+    (60_000, 50_000, 14_000),    # spends more than it earns
+])
+def test_saving_plan_splits_cash_and_etfs(household, policy, cash, etf, spending):
+    hh = household.model_copy(update={"cash": cash, "etf_value": etf, "monthly_expenses": spending})
+    s = Scenario(household=hh, property=Property(), decisions=Decisions(purchase_month=12, tenure_years=25))
+    result, baseline, _ = run(s, policy)
+    need = money_needed(result, baseline, s)
+    plan = saving_plan(baseline, s, need)
+    assert plan.cash.by_then == pytest.approx(need.have_cash)     # the same balances as the table above it
+    assert plan.etf.by_then == pytest.approx(need.have_etf, abs=0.01)
+    assert plan.cash.added + plan.etf.added == pytest.approx(plan.liquid.added)
+    assert plan.cash.moved == -plan.etf.moved
+    assert plan.cash.added * plan.liquid.added >= 0 and plan.etf.added * plan.liquid.added >= 0
+    assert plan.cash_target + plan.etf_target == pytest.approx(plan.liquid_target)

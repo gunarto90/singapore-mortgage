@@ -68,8 +68,8 @@ def shock_presets() -> dict[str, Shocks]:
         "You: no income 6 months after purchase": income(("you", 0, 6)),
         "Partner: no income 6 months after purchase": income(("partner", 0, 6)),
         "Both: -20% pay from purchase": income(("you", 0.8, 1000), ("partner", 0.8, 1000)),
-        "ETF -20% just before purchase": crash(0.20),
-        "ETF -35% just before purchase": crash(0.35),
+        "Investments -20% just before purchase": crash(0.20),
+        "Investments -35% just before purchase": crash(0.35),
     }
 
 

@@ -46,7 +46,7 @@ def test_shock_table_has_all_presets(household, policy):
 
 
 def test_shock_presets_move_with_the_purchase_month(household):
-    crash = shock_presets()["ETF -35% just before purchase"]
+    crash = shock_presets()["Investments -35% just before purchase"]
     job = shock_presets()["You: no income 6 months after purchase"]
     for pm in (0, 12, 36):
         s = with_field(Scenario(household=household, shocks=crash), "decisions.purchase_month", pm)
@@ -57,7 +57,7 @@ def test_shock_presets_move_with_the_purchase_month(household):
 
 
 def test_when_to_buy_sweep_crashes_just_before_each_purchase(household, policy):
-    crash = shock_presets()["ETF -35% just before purchase"]
+    crash = shock_presets()["Investments -35% just before purchase"]
     s = Scenario(household=household, shocks=crash)
     for pm in (0, 24):
         result, base, _ = run(with_field(s, "decisions.purchase_month", pm), policy)

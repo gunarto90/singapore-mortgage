@@ -145,8 +145,8 @@ def test_plan_page_answers_the_four_questions():
     assert list(pays.index) == ["From your CPF OA", "From your partner's CPF OA", "From cash", "Total"]
     assert pays.loc["From your CPF OA", "First month"] == pays.loc["From your partner's CPF OA", "First month"]
     have = next(d.value for d in at.dataframe if "Used for the purchase" in d.value.columns).set_index("")
-    assert list(have.index) == ["Cash", "ETFs", "CPF OA (owners)"]
-    assert any("Sell about S$10,200 of ETFs" in c.value for c in at.caption)   # incl. the 1% agent fee default
+    assert list(have.index) == ["Cash", "Investments", "CPF OA (owners)"]
+    assert any("Sell about S$10,200 of investments" in c.value for c in at.caption)   # incl. the 1% agent fee default
     assert any("in cash as your buffer" in c.value for c in at.caption)
     assert any("Buy now or wait?" in i.value for i in at.info)
     cost = next(d.value for d in at.dataframe if "Cost" in d.value.columns).set_index("Cost")
@@ -156,7 +156,7 @@ def test_plan_page_answers_the_four_questions():
     assert paid.loc["Total", "Amount"] == cost.loc["Total", "Amount"]
     assert paid.loc["Loan", "Amount"] == "S$450,000"
     when_table = next(d.value for d in at.dataframe if "Spare after buying" in d.value.columns)
-    assert len(when_table) == 11                                      # every 6 months up to 5 years
+    assert len(when_table) == 21                                      # every 3 months up to 5 years
     versus = when_table["Compared with buying now"]
     assert versus.iloc[0] == "—" and all(v[0] in "+−" for v in versus.iloc[1:])
     assert not any(c.startswith("Net worth") for c in when_table.columns)
@@ -209,7 +209,7 @@ def test_early_repayment_what_if_compares_with_keeping_the_money():
     assert any(h.value == "What if you pay off early?" for h in at.subheader)
     assert any(m.label == "Interest saved" for m in at.metric)
     sources = next(d.value for d in at.dataframe if "Paid from" in d.value.columns)
-    assert list(sources["Paid from"]) == ["Cash (that month's savings)", "ETFs sold", "Total"]
+    assert list(sources["Paid from"]) == ["Cash (that month's savings)", "Investments sold", "Total"]
     assert any("keeping the money invested" in i.value or "paying off early" in i.value for i in at.info)
     assert any(c.value.startswith("First early repayment in ") for c in at.sidebar.caption)
 
@@ -232,7 +232,7 @@ def test_question_3_states_its_assumptions_and_question_4_when_savings_recover()
     assert not any(c.value.startswith("Assumes:") for c in at.caption)   # buying now: nothing to assume
     _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
     assert not at.exception
-    assert any(c.value == "Assumes: rent S$3,000, spending S$3,200, pay +3%/yr, ETFs +6.5%/yr." for c in at.caption)
+    assert any(c.value == "Assumes: rent S$3,000, spending S$3,200, pay +3%/yr, investments +6.5%/yr." for c in at.caption)
 
 
 def test_paid_by_shows_bank_cash_and_etfs_to_sell_when_todays_money_is_needed():
@@ -241,7 +241,7 @@ def test_paid_by_shows_bank_cash_and_etfs_to_sell_when_todays_money_is_needed():
     _by_label(at.sidebar.number_input, "Price today (S$)").set_value(900_000).run()
     assert not at.exception
     paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")["Amount"]
-    assert {"Bank cash", "ETFs to sell", "New savings"} <= set(paid.index)
+    assert {"Bank cash", "Investments to sell", "New savings"} <= set(paid.index)
     assert "Cash" not in paid.index
 
 
@@ -251,14 +251,16 @@ def test_plan_page_shows_monthly_saving_and_cpf_until_the_purchase():
     _by_label(at.sidebar.slider, "Buy in how many months?").set_value(12).run()
     assert not at.exception
     table = next(d.value for d in at.dataframe if "You add per month" in d.value.columns)
-    assert list(table[""]) == ["Cash + ETFs", "CPF OA: you", "CPF OA: partner"]
+    assert list(table[""]) == ["Cash", "Investments", "CPF OA: you", "CPF OA: partner"]
     assert {"Today", "Growth and interest", "The purchase needs"} <= set(table.columns)
     assert "Needed per month" not in table.columns
-    assert any("CPF covers each owner's share" in c.value for c in at.caption)
+    lines = [c.value for c in at.caption]
+    assert "**CPF:** covers each owner's share." in lines                       # cash and CPF on their own lines
+    assert any(v.startswith("**Cash + investments:** ") and "CPF" not in v for v in lines)
     paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")["Amount"]
-    # the example's new savings cover all the cash part: no bank cash or ETFs from today
+    # the example's new savings cover all the cash part: no bank cash or investments from today
     assert {"Your CPF: today", "Your CPF: new contributions", "Your CPF: interest", "New savings"} <= set(paid.index)
-    assert "ETFs to sell" not in paid.index and "Your CPF OA" not in paid.index
+    assert "Investments to sell" not in paid.index and "Your CPF OA" not in paid.index
     assert any("from now until" in c.value for c in at.caption)
     amounts = [float(v.replace("S$", "").replace(",", "")) for v in paid]
     assert sum(amounts[:-1]) == pytest.approx(amounts[-1], abs=len(amounts))   # rows add up to the total
@@ -302,6 +304,6 @@ def test_short_of_the_buffer_is_not_the_same_as_unable_to_pay(tmp_path, monkeypa
     assert not at.exception
     assert any("short of keeping your full buffer" in w.value for w in at.warning) != runs_out
     assert any("You can't pay for this" in e.value for e in at.error) == runs_out
-    line = next(c.value for c in at.caption if "of ETFs" in c.value)
-    assert line.startswith(f"**Sell all S${etf:,} of ETFs.** That leaves about S$")
+    line = next(c.value for c in at.caption if "of investments" in c.value)
+    assert line.startswith(f"**Sell all S${etf:,} of investments.** That leaves about S$")
     assert ("about S$0 of" in line) == runs_out

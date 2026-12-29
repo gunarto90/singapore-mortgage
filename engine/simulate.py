@@ -219,7 +219,7 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
                 amount = min(wanted, available / (1 + penalty_pct))
                 if amount < wanted - 0.5 and not prepay_short_warned:
                     warnings.append(f"Early repayment in month {m}: only S${amount:,.0f} of S${wanted:,.0f} "
-                                    "available from cash above the buffer and ETFs.")
+                                    "available from cash above the buffer and investments.")
                     prepay_short_warned = True
                 if amount > 0.5:
                     r = pay(amount * (1 + penalty_pct), purpose="prepay")

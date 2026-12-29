@@ -79,10 +79,11 @@ class Build:
     added: float     # cash + ETFs: savings from take-home pay after rent and spending; CPF OA: contributions
     growth: float    # cash + ETFs: ETF returns after selling fees; CPF OA: interest
     months: int      # months in which something can be added (for CPF: months working before the purchase)
+    moved: float = 0.0   # moved in from the other pot (cash <-> ETFs); negative = moved out
 
     @property
     def by_then(self) -> float:
-        return self.today + self.added + self.growth
+        return self.today + self.added + self.growth + self.moved
 
     @property
     def added_per_month(self) -> float:
@@ -101,9 +102,13 @@ class Build:
 class SavingPlan:
     """Saving and CPF contributions from now until the purchase, separate from what you have today."""
     months: int
-    liquid: Build                  # cash + ETFs
+    liquid: Build                  # cash + ETFs together
+    cash: Build                    # the same, split: cash is kept up to the buffer, the rest is invested in ETFs
+    etf: Build
     cpf_by: dict[str, Build]       # each owner's CPF OA
     liquid_target: float           # cash + ETFs needed at the purchase (incl. the emergency buffer)
+    cash_target: float             # of which cash (incl. the buffer)
+    etf_target: float              # of which ETFs to sell
     cpf_target_by: dict[str, float]  # each owner's share of what CPF OA could pay at the purchase
 
     @property
@@ -151,14 +156,23 @@ def saving_plan(baseline: SimResult, scenario: Scenario, need: MoneyNeeded) -> S
     CPF target is their payment share of the CPF-payable costs."""
     hh, d, m = scenario.household, scenario.decisions, need.month
     f = baseline.frame.loc[: m - 1]
-    saved = f["income_net"] - f["rent"] - f["expenses"] - f["debt"]
+    saved = float((f["income_net"] - f["rent"] - f["expenses"] - f["debt"]).sum())
+    growth = float((f["etf_gain"] - f["sell_fees"]).sum())
+    # Savings top up cash first, the rest goes into ETFs; any other change in cash was moved to or from ETFs.
+    change = need.have_cash - hh.cash
+    to_cash = min(max(change, min(0.0, saved)), max(0.0, saved))
+    moved = to_cash - change
     return SavingPlan(
         months=m,
-        liquid=Build(hh.cash + hh.etf_value, float(saved.sum()), float((f["etf_gain"] - f["sell_fees"]).sum()), m),
+        liquid=Build(hh.cash + hh.etf_value, saved, growth, m),
+        cash=Build(hh.cash, to_cash, 0.0, m, -moved),
+        etf=Build(hh.etf_value, saved - to_cash, growth, m, moved),
         cpf_by={k: Build(hh.person(k).cpf_oa, float(f[f"oa_contrib_{k}"].sum()), float(f[f"oa_interest_{k}"].sum()),
                          m - min(hh.person(k).income_starts_month, m))
                 for k in d.owner_keys()},
         liquid_target=need.cash_needed,
+        cash_target=need.cash_to_use + need.buffer,
+        etf_target=need.etf_to_sell,
         cpf_target_by={k: need.cpf_payable * d.share(k) for k in d.owner_keys()},
     )
 
@@ -210,8 +224,8 @@ def costs(result: SimResult, need: "MoneyNeeded | None" = None) -> Costs | None:
         return None
     by_label = {o.label: o.amount for o in plan.outflows}
     up = result.upfront
-    liquid = ({"Cash": need.cash_to_use, "ETFs to sell": need.etf_to_sell} if need is not None
-              else {"Cash + ETFs": up["cash"] + up["etf"]})
+    liquid = ({"Cash": need.cash_to_use, "Investments to sell": need.etf_to_sell} if need is not None
+              else {"Cash + investments": up["cash"] + up["etf"]})
     return Costs(
         price=plan.price,
         cov=by_label.get("cov", 0.0),
