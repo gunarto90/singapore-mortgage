@@ -4,16 +4,15 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from engine.cpf import additional_contribution, monthly_interest, ordinary_contribution
+from engine.cpf import monthly_interest
 from engine.funding import Funded, Wallet, fund
 from engine.household import PEOPLE, Scenario
 from engine.loan import loan_step, months_for_instalment
 from engine.market import MarketPath
 from engine.policy import Policy
-from engine.purchase import PurchasePlan, income_at, plan_purchase
+from engine.purchase import BONUS_MONTH, PurchasePlan, contributions, income_at, plan_purchase
 from engine.tax import annual_income_tax
 
-BONUS_MONTH = 11  # bonus paid in the 12th month of each simulated year
 
 
 @dataclass
@@ -26,18 +25,11 @@ class SimResult:
     upfront: dict[str, float] = field(default_factory=dict)  # how purchase outflows were paid, by source
 
 
-def _shock_factor(scenario: Scenario, key: str, month: int) -> float:
-    factor = 1.0
-    for s in scenario.shocks.income:
-        if s.person == key and s.start_month <= month < s.start_month + s.months:
-            factor *= s.factor
-    return factor
-
-
 def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResult:
     hh, prop, d = scenario.household, scenario.property, scenario.decisions
     cp = policy.cpf
     months = scenario.horizon_months()
+    shocks = scenario.shocks.resolved(d.purchase_month)
 
     plan: PurchasePlan | None = None
     reasons: list[str] = []
@@ -100,8 +92,8 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
             return r
 
         # 0. Market crash shock
-        if scenario.shocks.market_crash_pct > 0 and m == scenario.shocks.market_crash_month:
-            loss = w.etf * scenario.shocks.market_crash_pct
+        if shocks.market_crash_pct > 0 and m == shocks.market_crash_month:
+            loss = w.etf * shocks.market_crash_pct
             w.etf -= loss
             flows["etf_gain"] -= loss
             events.append("market_crash")
@@ -113,10 +105,9 @@ def simulate(scenario: Scenario, policy: Policy, market: MarketPath) -> SimResul
         for k in PEOPLE:
             person = hh.person(k)
             age = person.age + m / 12
-            salary = income_at(person, m) * _shock_factor(scenario, k, m)
-            ow = ordinary_contribution(salary, age, cp)
+            salary = income_at(person, m) * shocks.income_factor(k, m)
             annual_bonus = salary * person.bonus_months
-            aw = additional_contribution(annual_bonus, salary, age, cp)
+            ow, aw = contributions(person, salary, age, cp)  # a foreigner: none
             tax_m = annual_income_tax(salary * 12 + annual_bonus, ow.employee * 12 + aw.employee,
                                       person.tax_reliefs_annual, policy.income_tax) / 12
             net = salary - ow.employee - tax_m

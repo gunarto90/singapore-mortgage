@@ -27,7 +27,9 @@ def with_field(scenario: Scenario, path: str, value: Any) -> Scenario:
 
 
 def baseline_of(scenario: Scenario) -> Scenario:
-    return with_field(scenario, "decisions.purchase_month", None)
+    """Keep renting, with the scenario's shocks pinned to the same calendar months as in the purchase run."""
+    base = with_field(scenario, "decisions.purchase_month", None)
+    return base.model_copy(update={"shocks": scenario.shocks.resolved(scenario.decisions.purchase_month)})
 
 
 def run(scenario: Scenario, policy: Policy, market_builder: MarketBuilder = deterministic
@@ -52,25 +54,28 @@ def earliest(sweep_frame: pd.DataFrame, rating: str = "Comfortable"):
     return None if hits.empty else hits["value"].min()
 
 
-def shock_presets(scenario: Scenario) -> dict[str, Shocks]:
-    pm = scenario.decisions.purchase_month or 0
-    crash_month = max(pm - 1, 0)
+def shock_presets() -> dict[str, Shocks]:
+    """Stress presets, timed relative to the purchase month so they move with it in sweeps."""
+    def income(*people_factor_months):
+        return Shocks(relative_to_purchase=True, income=[
+            IncomeShock(person=p, factor=f, start_month=0, months=n) for p, f, n in people_factor_months])
+
+    def crash(pct):
+        return Shocks(relative_to_purchase=True, market_crash_pct=pct, market_crash_month=-1)
+
     return {
         "No shock": Shocks(),
-        "You: no income 6 months after purchase": Shocks(income=[IncomeShock(person="you", factor=0, start_month=pm, months=6)]),
-        "Partner: no income 6 months after purchase": Shocks(income=[IncomeShock(person="partner", factor=0, start_month=pm, months=6)]),
-        "Both: -20% pay from purchase": Shocks(income=[
-            IncomeShock(person="you", factor=0.8, start_month=pm, months=1000),
-            IncomeShock(person="partner", factor=0.8, start_month=pm, months=1000),
-        ]),
-        "ETF -20% just before purchase": Shocks(market_crash_pct=0.20, market_crash_month=crash_month),
-        "ETF -35% just before purchase": Shocks(market_crash_pct=0.35, market_crash_month=crash_month),
+        "You: no income 6 months after purchase": income(("you", 0, 6)),
+        "Partner: no income 6 months after purchase": income(("partner", 0, 6)),
+        "Both: -20% pay from purchase": income(("you", 0.8, 1000), ("partner", 0.8, 1000)),
+        "ETF -20% just before purchase": crash(0.20),
+        "ETF -35% just before purchase": crash(0.35),
     }
 
 
 def shock_table(scenario: Scenario, policy: Policy) -> pd.DataFrame:
     rows = []
-    for name, shocks in shock_presets(scenario).items():
+    for name, shocks in shock_presets().items():
         s = scenario.model_copy(update={"shocks": shocks})
         _, _, summary = run(s, policy)
         rows.append({"shock": name, **summary.as_row()})

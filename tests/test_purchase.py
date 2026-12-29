@@ -1,7 +1,10 @@
 import pytest
 
-from engine.household import Decisions, Property, Scenario
-from engine.purchase import household_income, income_at, plan_purchase
+from engine.cpf import band_for
+from engine.household import PEOPLE, Decisions, Property, Scenario, Shocks
+from engine.market import deterministic
+from engine.purchase import household_income, income_at, oa_at, plan_purchase
+from engine.simulate import simulate
 
 
 def scenario(household, **decisions):
@@ -246,11 +249,14 @@ def test_grants_capped_at_the_cpf_housing_limit(household, policy):
 
 
 def test_hdb_loan_requires_oa_above_20k_each_to_be_used(household, policy):
-    # example OA: you 90,000, partner 70,000 -> 70,000 + 50,000 = 120,000 must go into the price
-    plan = plan_purchase(scenario(_citizens(household), purchase_month=0, loan_type="hdb"), policy)
-    assert plan.cpf_required_by == {"you": 70_000, "partner": 50_000}
+    # example OA: you 90,000, partner 70,000, plus month 0's OA contribution, less 20,000 each
+    hh = _citizens(household)
+    plan = plan_purchase(scenario(hh, purchase_month=0, loan_type="hdb"), policy)
+    expected = {k: oa_at(hh.person(k), k, 0, Shocks(), policy.cpf) - 20_000 for k in PEOPLE}
+    assert plan.cpf_required_by == pytest.approx(expected)
+    assert expected["you"] == pytest.approx(70_000 + 4_000 * band_for(32, policy.cpf).oa)
     price_on_cpf = by_label(plan)["downpayment_cpf_eligible"].amount
-    assert price_on_cpf >= plan.grant_used + 120_000 - 1e-6
+    assert price_on_cpf >= plan.grant_used + sum(expected.values()) - 1e-6
     bank = plan_purchase(scenario(_citizens(household), purchase_month=0), policy)
     assert bank.cpf_required_by == {}
 
@@ -318,3 +324,16 @@ def test_buying_after_the_partner_starts_work_is_unchanged(household, policy):
     later = plan_purchase(scenario(_partner_starts(hh, 12), purchase_month=12, loan_type="hdb"), policy)
     assert later.max_loan.amount == pytest.approx(now.max_loan.amount)
     assert later.grants == now.grants and later.warnings == now.warnings
+
+
+def test_hdb_loan_required_oa_uses_the_oa_at_the_purchase_month(household, policy):
+    hh = _citizens(household)
+    now = plan_purchase(scenario(hh, purchase_month=0, loan_type="hdb"), policy)
+    later = plan_purchase(scenario(hh, purchase_month=24, loan_type="hdb"), policy)
+    assert later.cpf_required_by["you"] > now.cpf_required_by["you"] + 20_000  # two years of OA contributions
+    # oa_at matches the monthly loop: OA at the end of month 23, plus month 24's contribution
+    rent = Scenario(household=hh, decisions=Decisions(purchase_month=None))
+    f = simulate(rent, policy, deterministic(rent)).frame
+    for k in PEOPLE:
+        assert oa_at(hh.person(k), k, 24, Shocks(), policy.cpf) == pytest.approx(
+            f.loc[23, f"oa_{k}"] + f.loc[24, f"oa_contrib_{k}"])

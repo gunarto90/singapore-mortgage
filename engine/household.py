@@ -155,14 +155,41 @@ class Decisions(Input):
 class IncomeShock(Input):
     person: PersonKey
     factor: float = Field(ge=0)  # 0 = no income, 0.8 = 20% cut
-    start_month: int = Field(ge=0)
+    start_month: int = Field(ge=0)  # with Shocks.relative_to_purchase: months after the purchase month
     months: int = Field(ge=1)
 
 
 class Shocks(Input):
     income: list[IncomeShock] = []
     market_crash_pct: float = Field(default=0.0, ge=0, lt=1)  # one-off ETF drop
-    market_crash_month: int = Field(default=0, ge=0)          # set to purchase_month - 1 for "just before buying"
+    market_crash_month: int = 0  # with relative_to_purchase, an offset: -1 = the month before buying
+    # True: the months above count from the purchase month, so the shock moves with it (sweeps, when to buy).
+    relative_to_purchase: bool = False
+
+    @model_validator(mode="after")
+    def _absolute_months_not_negative(self) -> "Shocks":
+        if not self.relative_to_purchase and self.market_crash_month < 0:
+            raise ValueError("market_crash_month must be >= 0 unless relative_to_purchase")
+        return self
+
+    def income_factor(self, person: PersonKey, month: int) -> float:
+        """Pay multiplier for `person` in `month` (absolute months: call on resolved shocks)."""
+        factor = 1.0
+        for s in self.income:
+            if s.person == person and s.start_month <= month < s.start_month + s.months:
+                factor *= s.factor
+        return factor
+
+    def resolved(self, purchase_month: int | None) -> "Shocks":
+        """The same shocks in absolute months. Relative shocks count from `purchase_month` (0 when renting)."""
+        if not self.relative_to_purchase:
+            return self
+        pm = purchase_month or 0
+        return Shocks(
+            income=[s.model_copy(update={"start_month": pm + s.start_month}) for s in self.income],
+            market_crash_pct=self.market_crash_pct,
+            market_crash_month=max(pm + self.market_crash_month, 0),
+        )
 
 
 class Scenario(Input):

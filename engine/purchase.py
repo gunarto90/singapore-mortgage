@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass, field
 
-from engine.cpf import cpf_usage_limit, lease_factor
+from engine.cpf import (Contribution, additional_contribution, cpf_usage_limit, lease_factor, monthly_interest,
+                        ordinary_contribution)
 from engine.grants import Grants, grants_for
-from engine.household import PEOPLE, Household, Person, PersonKey, Scenario
+from engine.household import PEOPLE, Household, Person, PersonKey, Scenario, Shocks
 from engine.loan import MaxLoan, max_hdb_loan, max_loan
-from engine.policy import Policy
+from engine.policy import CpfPolicy, Policy
 from engine.residency import absd_rate, eligibility_reasons, grant_household
 from engine.stamp_duty import absd, bsd
 
@@ -57,6 +58,31 @@ def income_at(person: Person, month: int) -> float:
     if month < person.income_starts_month:
         return 0.0
     return person.gross_monthly_income * (1 + person.salary_growth) ** (month // 12)
+
+
+BONUS_MONTH = 11  # bonus paid in the 12th month of each simulated year
+NO_CPF = Contribution(employee=0.0, oa=0.0, sa=0.0, ma=0.0)
+
+
+def contributions(person: Person, salary: float, age: float, cp: CpfPolicy) -> tuple[Contribution, Contribution]:
+    """(ordinary, bonus) CPF for one month's salary and the year's bonus. A foreigner has no CPF account."""
+    if person.residency == "foreigner":
+        return NO_CPF, NO_CPF
+    bonus = salary * person.bonus_months
+    return ordinary_contribution(salary, age, cp), additional_contribution(bonus, salary, age, cp)
+
+
+def oa_at(person: Person, key: PersonKey, month: int, shocks: Shocks, cp: CpfPolicy) -> float:
+    """OA balance when `month`'s payments are made: today's OA plus contributions to `month` and interest to
+    the month before, as the monthly loop credits them. Nothing draws on OA before the purchase."""
+    oa = person.cpf_oa
+    for t in range(month + 1):
+        salary = income_at(person, t) * shocks.income_factor(key, t)
+        ow, aw = contributions(person, salary, person.age + t / 12, cp)
+        oa += ow.oa + (aw.oa if t % 12 == BONUS_MONTH and salary * person.bonus_months > 0 else 0.0)
+        if t < month:
+            oa += monthly_interest(oa, cp.oa_rate)
+    return oa
 
 
 def household_income(hh: Household, month: int) -> float:
@@ -119,11 +145,13 @@ def plan_purchase(scenario: Scenario, policy: Policy) -> PurchasePlan:
     owners_share = grants.total * len(owners) / len(PEOPLE)
     usable_grant = min(owners_share, cpf_limit)
 
-    # HDB loan: each owner's OA above the amount they may keep must go into the price before the loan.
-    # Uses today's OA balances (contributions until the purchase month are ignored).
+    # HDB loan: each owner's OA above the amount they may keep must go into the price before the loan,
+    # using the OA they will hold at the purchase month.
     required_by: dict[str, float] = {}
     if d.loan_type == "hdb":
-        required_by = {k: max(0.0, hh.person(k).cpf_oa - policy.hdb_loan.oa_retain) for k in owners}
+        shocks = scenario.shocks.resolved(m)
+        required_by = {k: max(0.0, oa_at(hh.person(k), k, m, shocks, policy.cpf) - policy.hdb_loan.oa_retain)
+                       for k in owners}
         room = max(0.0, cpf_limit - usable_grant)
         total_required = sum(required_by.values())
         if total_required > room:

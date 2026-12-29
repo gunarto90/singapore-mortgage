@@ -296,3 +296,15 @@ def test_hdb_loan_stops_at_the_valuation_limit(household, policy):
     r = run(_citizens(household), policy, purchase_month=0, loan_type="hdb")
     assert r.plan.cpf_withdrawal_limit == r.plan.cpf_limit
     assert _cpf_used(r.frame) <= r.plan.cpf_limit + 1e-6
+
+
+def test_foreign_spouse_has_no_cpf(household, policy):
+    foreign = household.model_copy(update={"partner": household.partner.model_copy(
+        update={"residency": "foreigner", "cpf_oa": 0, "cpf_sa": 0, "cpf_ma": 0})})
+    local = run(household, policy, purchase_month=None, owners="solo").frame
+    f = run(foreign, policy, purchase_month=None, owners="solo").frame
+    for col in ("oa_partner", "sa_partner", "ma_partner"):
+        assert (f[col] == 0).all()
+    assert (f["oa_you"] == local["oa_you"]).all()
+    # no employee CPF deducted: take-home is higher by about 20% of the partner's pay
+    assert f.loc[0, "take_home"] - local.loc[0, "take_home"] > 0.15 * household.partner.gross_monthly_income

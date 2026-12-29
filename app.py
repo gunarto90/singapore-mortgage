@@ -278,7 +278,9 @@ if owners == "joint":
 citizen_owner = any(residency[k] == "citizen" for k in (["you"] if owners == "solo" else PEOPLE))
 grants_possible = grant_household(household, Decisions(owners=owners)) is not None
 
-valuation = flat_more.number_input("Valuation today (S$)", 100_000, 2_000_000, int(price), 1_000, key="valuation")
+# No key: the widget's identity includes its default, so a new price resets the valuation to match it.
+valuation = flat_more.number_input("Valuation today (S$)", 100_000, 2_000_000, int(price), 1_000,
+                                   help="Resets to the price whenever the price changes.")
 lease = flat_more.slider("Remaining lease (years)", 20, 99, 70)
 flat_size = "2-4 room"
 if grants_possible:
@@ -326,7 +328,7 @@ if hdb:
                       "first.")
 
 shock_name = stress_more.selectbox(
-    "Shock", ["No shock"] + [k for k in shock_presets(Scenario(household=household)) if k != "No shock"],
+    "Shock", ["No shock"] + [k for k in shock_presets() if k != "No shock"],
     help="Applies one bad event to every result, to see whether the plan survives it.")
 
 try:
@@ -344,7 +346,7 @@ try:
             rate_fixed=rate_fixed, rate_fixed_years=rate_years, rate_float=rate_float, prepayment=prepayment,
         ),
     )
-    scenario = scenario.model_copy(update={"shocks": shock_presets(scenario)[shock_name]})
+    scenario = scenario.model_copy(update={"shocks": shock_presets()[shock_name]})
 except ValueError as e:
     st.error(f"Invalid input: {e}")
     st.stop()

@@ -344,3 +344,11 @@ def test_plan_page_shows_monthly_saving_and_cpf_until_the_purchase():
     at.number_input(key="starts_partner").set_value(8).run()
     assert not at.exception
     assert any("Partner starts working in" in c.value and "averaged over 4 months worked" in c.value for c in at.caption)
+
+
+def test_valuation_follows_a_new_price():
+    at = _fresh()
+    _by_label(at.number_input, "Price today (S$)").set_value(700_000)
+    at.run()
+    assert not at.exception
+    assert _by_label(at.number_input, "Valuation today (S$)").value == 700_000

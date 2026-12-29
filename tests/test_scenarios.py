@@ -1,7 +1,7 @@
 import pytest
 
-from engine.household import Decisions, Scenario
-from engine.scenarios import baseline_of, earliest, run, shock_table, sweep, with_field
+from engine.household import Decisions, Scenario, Shocks
+from engine.scenarios import baseline_of, earliest, run, shock_presets, shock_table, sweep, with_field
 
 
 def test_with_field_revalidates(household):
@@ -43,3 +43,27 @@ def test_shock_table_has_all_presets(household, policy):
     df = shock_table(s, policy)
     assert len(df) == 6
     assert df.loc[0, "shock"] == "No shock"
+
+
+def test_shock_presets_move_with_the_purchase_month(household):
+    crash = shock_presets()["ETF -35% just before purchase"]
+    job = shock_presets()["You: no income 6 months after purchase"]
+    for pm in (0, 12, 36):
+        s = with_field(Scenario(household=household, shocks=crash), "decisions.purchase_month", pm)
+        assert s.shocks.resolved(pm).market_crash_month == max(pm - 1, 0)
+        assert job.resolved(pm).income[0].start_month == pm
+        # the renting baseline gets the same calendar months, not month 0
+        assert baseline_of(s).shocks == s.shocks.resolved(pm)
+
+
+def test_when_to_buy_sweep_crashes_just_before_each_purchase(household, policy):
+    crash = shock_presets()["ETF -35% just before purchase"]
+    s = Scenario(household=household, shocks=crash)
+    for pm in (0, 24):
+        result, base, _ = run(with_field(s, "decisions.purchase_month", pm), policy)
+        assert "market_crash" in result.frame.loc[max(pm - 1, 0), "events"]
+
+
+def test_absolute_crash_month_cannot_be_negative():
+    with pytest.raises(ValueError):
+        Shocks(market_crash_pct=0.2, market_crash_month=-1)
