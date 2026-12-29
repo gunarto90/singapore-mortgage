@@ -210,10 +210,47 @@ class Costs:
     cov: float                 # cash over valuation, part of the price
     items: dict[str, float]    # plain name -> amount, costs on top of the price; zero amounts left out
     paid_by: dict[str, float]  # loan, grants, each owner's CPF OA, cash, ETFs sold
+    loan: float
+    due: dict[str, int]        # name in items -> month it is paid
 
     @property
     def total(self) -> float:
         return self.price + sum(self.items.values())
+
+    @property
+    def downpayment(self) -> float:
+        return self.price - self.loan
+
+    @property
+    def upfront(self) -> float:
+        """What must be paid without the loan: the downpayment and every cost on top of the price."""
+        return self.total - self.loan
+
+
+@dataclass(frozen=True)
+class Ownership:
+    """What the flat costs after the upfront payment, until the loan is paid off (or the simulation ends)."""
+    until: int             # last month counted
+    loan_repaid: float     # includes any early repayment
+    interest: float
+    interest_first: float  # part of the first instalment
+    running: float         # S&CC, property tax, insurance, HPS from move-in
+    owed: float            # loan still unpaid at `until`
+
+
+def ownership(result: SimResult) -> Ownership | None:
+    plan, f = result.plan, result.frame
+    if plan is None:
+        return None
+    paying = f[f["instalment"] > 0]
+    until = int(f["month"].iloc[-1])
+    owed = float(f["loan_balance"].iloc[-1])
+    if len(paying) and owed < 0.5:
+        until, owed = int(paying["month"].iloc[-1]), 0.0
+    interest = float(f["loan_interest"].sum())
+    return Ownership(until=until, loan_repaid=plan.loan - owed, interest=interest,
+                     interest_first=float(paying["loan_interest"].iloc[0]) if len(paying) else 0.0,
+                     running=float(f.loc[:until, "running"].sum()), owed=owed)
 
 
 def costs(result: SimResult, need: "MoneyNeeded | None" = None) -> Costs | None:
@@ -232,6 +269,8 @@ def costs(result: SimResult, need: "MoneyNeeded | None" = None) -> Costs | None:
         items={name: by_label[k] for k, name in COST_NAMES.items() if by_label.get(k, 0) > 0},
         paid_by={"Loan": plan.loan, "Housing grants": up["grant"], "Your CPF OA": up["cpf_you"],
                  "Partner's CPF OA": up["cpf_partner"], **liquid},
+        loan=plan.loan,
+        due={COST_NAMES[o.label]: o.month for o in plan.outflows if o.label in COST_NAMES},
     )
 
 

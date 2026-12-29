@@ -16,7 +16,7 @@ from engine.household import (
 )
 from engine.policy import DEFAULT_POLICY_PATH, load_policy
 from engine.questions import (
-    affordability_grid, costs, max_price, money_left, money_needed, prepayment_effect, when_to_buy,
+    affordability_grid, costs, max_price, money_left, money_needed, ownership, prepayment_effect, when_to_buy,
     by_source, saving_plan, today_split, without_prepayment,
 )
 from engine.rating import cpf_breakdown
@@ -352,6 +352,7 @@ except ValueError as e:
 
 P = policy()
 result, baseline, summary = run(scenario, P)
+plain = run(without_prepayment(scenario), P)[0] if prepayment is not None else result   # no early repayment
 
 END = when(scenario.horizon_months() - 1)   # last month simulated
 
@@ -415,16 +416,17 @@ with cost_tab:
     if cost is None:
         st.info(NO_PLAN)
     else:
-        st.subheader("What the flat costs")
-        st.metric(f"Total cost, buying in {when(purchase_month)}", money(cost.total),
-                  help="Flat price plus stamp duty, fees, renovation and moving.")
+        st.subheader("What you pay upfront")
+        st.metric(f"Upfront, buying in {when(purchase_month)}", money(cost.upfront),
+                  help="Everything the loan doesn't cover: downpayment, stamp duty, fees, renovation and moving.")
         c = st.columns(2)
-        price_note = " (with price growth)" if purchase_month else ""
-        rows = {f"Flat price{price_note}": cost.price, **cost.items}
-        c[0].dataframe(pd.DataFrame({"Cost": [*rows, "Total"],
-                                     "Amount": [money(v) for v in [*rows.values(), cost.total]]}),
+        rows = {"Downpayment": cost.downpayment, **cost.items}
+        due = [when(cost.due.get(k, purchase_month)) for k in rows]
+        c[0].dataframe(pd.DataFrame({"Cost": [*rows, "Total"], "When": [*due, ""],
+                                     "Amount": [money(v) for v in [*rows.values(), cost.upfront]]}),
                        hide_index=True, height=table_height(len(rows) + 1))
         paid = dict(cost.paid_by)
+        paid.pop("Loan")
         ahead = saving_plan(baseline, scenario, need)
         if ahead.months:
             # Buying later: split CPF and cash + investments into today's money, what is added before then, and growth
@@ -442,9 +444,10 @@ with cost_tab:
                          "New savings": src.added, "Investment growth": src.growth})
         paid = {k: v for k, v in paid.items() if v > 0.5}
         c[1].dataframe(pd.DataFrame({"Paid by": [*paid, "Total"],
-                                     "Amount": [money(v) for v in [*paid.values(), cost.total]]}),
+                                     "Amount": [money(v) for v in [*paid.values(), cost.upfront]]}),
                        hide_index=True, height=table_height(len(paid) + 1))
-        notes = []
+        price_note = " (with price growth)" if purchase_month else ""
+        notes = [f"Downpayment = flat price {money(cost.price)}{price_note} − loan {money(cost.loan)}."]
         if ahead.months:
             notes.append(f"'New' and growth/interest = from now until {when(purchase_month)}; they are used "
                          "first, then what you have today.")
@@ -457,28 +460,55 @@ with cost_tab:
         if notes:
             st.caption(" ".join(notes))
 
-        # Monthly instalment: who pays it, first month and over the whole loan
-        st.subheader("Monthly instalment")
-        parts_cpf = cpf_breakdown(result, scenario)
-        total_paid = float(result.frame["instalment"].sum())
-        st.metric(f"Monthly instalment over {tenure} years", money(summary.instalment),
-                  help="Fixed-rate period first; a bank loan's instalment changes when the rate does.")
-        pay_rows = {
-            "From your CPF OA": (parts_cpf["you"]["instalment_first_month"],
-                                 parts_cpf["you"]["instalments_total"]),
-            "From your partner's CPF OA": (parts_cpf["partner"]["instalment_first_month"],
-                                           parts_cpf["partner"]["instalments_total"]),
-            "From cash": (summary.instalment - sum(p["instalment_first_month"] for p in parts_cpf.values()),
-                          total_paid - sum(p["instalments_total"] for p in parts_cpf.values())),
-        }
-        pay_rows = {k: v for k, v in pay_rows.items() if max(v) > 0.5}
-        st.dataframe(pd.DataFrame({
-            "": [*pay_rows, "Total"],
-            "First month": [money(v[0]) for v in pay_rows.values()] + [money(summary.instalment)],
-            "Whole loan": [money(v[1]) for v in pay_rows.values()] + [money(total_paid)],
-        }), hide_index=True)
-        st.caption("CPF pays until the OA runs dry or hits a CPF limit (see Notes); cash pays the rest. "
-                   "'Whole loan' = every instalment added up.")
+        own = ownership(plain)
+        if cost.loan > 0.5:
+            # Monthly instalment: who pays it and where it goes, first month and over the whole loan
+            st.subheader("Monthly instalment")
+            parts_cpf = cpf_breakdown(plain, scenario)
+            total_paid = float(plain.frame["instalment"].sum())
+            st.metric(f"Monthly instalment over {tenure} years", money(summary.instalment),
+                      help="Fixed-rate period first; a bank loan's instalment changes when the rate does.")
+            span = "Whole loan" if own.owed < 0.5 else f"Until {when(own.until)}"
+
+            def instalment_table(name: str, rows: dict[str, tuple[float, float]]) -> pd.DataFrame:
+                rows = {k: v for k, v in rows.items() if max(v) > 0.5}
+                return pd.DataFrame({
+                    name: [*rows, "Total"],
+                    "First month": [money(v[0]) for v in rows.values()] + [money(summary.instalment)],
+                    span: [money(v[1]) for v in rows.values()] + [money(total_paid)],
+                })
+            c = st.columns(2)
+            c[0].dataframe(instalment_table("Goes to", {
+                "Loan interest": (own.interest_first, own.interest),
+                "Paying back the loan": (summary.instalment - own.interest_first, total_paid - own.interest),
+            }), hide_index=True)
+            c[1].dataframe(instalment_table("Paid from", {
+                "Your CPF OA": (parts_cpf["you"]["instalment_first_month"], parts_cpf["you"]["instalments_total"]),
+                "Partner's CPF OA": (parts_cpf["partner"]["instalment_first_month"],
+                                     parts_cpf["partner"]["instalments_total"]),
+                "Cash": (summary.instalment - sum(p["instalment_first_month"] for p in parts_cpf.values()),
+                         total_paid - sum(p["instalments_total"] for p in parts_cpf.values())),
+            }), hide_index=True)
+            st.caption("CPF pays until the OA runs dry or hits a CPF limit (see Notes); cash pays the rest.")
+
+        # Everything paid for the flat, from the upfront payment to the last instalment
+        st.subheader("Total cost of owning the flat")
+        rows = {"Upfront (above)": cost.upfront, "Paying back the loan": own.loan_repaid,
+                "Loan interest": own.interest, "Running costs": own.running}
+        rows = {k: v for k, v in rows.items() if v > 0.5}
+        total_own = sum(rows.values())
+        st.metric(f"Total cost until {when(own.until)}", money(total_own),
+                  help="Until the last instalment, or the end of the simulation if that comes first.")
+        st.dataframe(pd.DataFrame({"Cost": [*rows, "Total"],
+                                   "Amount": [money(v) for v in [*rows.values(), total_own]]}),
+                     hide_index=True)
+        st.caption("Running costs from move-in: town council fees, property tax and insurance, at today's prices. "
+                   "Rent before you move in and living costs aren't included.")
+        if own.owed > 0.5:
+            st.caption(f"The simulation ends in {when(own.until)} with {money(own.owed)} of the loan still to pay, "
+                       "so later instalments aren't counted.")
+        if prepayment is not None:
+            st.caption("Without early repayment (see the After buying tab).")
 
 # ---------------- When to buy ----------------
 with when_tab:
@@ -611,7 +641,6 @@ with need_tab:
 
 # ---------------- After buying: what is left, without any early repayment (its own section below) ----------------
 with after_tab:
-    plain = run(without_prepayment(scenario), P)[0] if prepayment is not None else result
     left = money_left(plain, need.have_liquid if need is not None else None)
     st.subheader("How much is left after buying?")
     if left is None:

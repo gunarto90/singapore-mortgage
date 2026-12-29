@@ -34,12 +34,12 @@ def _by_label(widgets, label):
 
 def test_itemised_renovation_mode_shows_items_and_total():
     at = _fresh()
-    total = next(m.value for m in at.metric if m.label.startswith("Total cost"))
+    total = next(m.value for m in at.metric if m.label.startswith("Upfront"))
     _by_label(at.sidebar.radio, "Renovation cost").set_value("Itemised").run()
     assert not at.exception
     assert any("Renovation total:** S$50,000" in m.value for m in at.sidebar.markdown)
     # the default items add up to S$50,000, the same as the default total
-    assert next(m.value for m in at.metric if m.label.startswith("Total cost")) == total
+    assert next(m.value for m in at.metric if m.label.startswith("Upfront")) == total
 
 
 def _low_income_household(tmp_path, monkeypatch):
@@ -135,26 +135,33 @@ def test_plan_page_answers_the_four_questions():
     assert [t.label for t in at.tabs] == ["Cost", "When to buy", "Price", "Money needed", "After buying", "Policy"]
     assert "checked_on" in at.code[0].value
     heads = [s.value for s in at.subheader]
-    assert heads[:6] == ["What the flat costs",
+    assert heads[:7] == ["What you pay upfront",
                          "Monthly instalment",
+                         "Total cost of owning the flat",
                          "When should you buy?",
                          "Can you afford a pricier flat, or should you look cheaper?",
-                         f"How much money do you need by {heads[4].split('by ', 1)[1]}",
+                         f"How much money do you need by {heads[5].split('by ', 1)[1]}",
                          "How much is left after buying?"]
-    pays = next(d.value for d in at.dataframe if "Whole loan" in d.value.columns).set_index("")
-    assert list(pays.index) == ["From your CPF OA", "From your partner's CPF OA", "From cash", "Total"]
-    assert pays.loc["From your CPF OA", "First month"] == pays.loc["From your partner's CPF OA", "First month"]
+    pays = next(d.value for d in at.dataframe if "Paid from" in d.value.columns).set_index("Paid from")
+    assert list(pays.index) == ["Your CPF OA", "Partner's CPF OA", "Cash", "Total"]
+    assert pays.loc["Your CPF OA", "First month"] == pays.loc["Partner's CPF OA", "First month"]
+    goes = next(d.value for d in at.dataframe if "Goes to" in d.value.columns).set_index("Goes to")
+    assert list(goes.index) == ["Loan interest", "Paying back the loan", "Total"]
+    assert goes.loc["Paying back the loan", "Whole loan"] == "S$450,000"
+    assert list(goes.loc["Total"]) == list(pays.loc["Total"])
     have = next(d.value for d in at.dataframe if "Used for the purchase" in d.value.columns).set_index("")
     assert list(have.index) == ["Cash", "Investments", "CPF OA (owners)"]
     assert any("Sell about S$10,200 of investments" in c.value for c in at.caption)   # incl. the 1% agent fee default
     assert any("in cash as your buffer" in c.value for c in at.caption)
     assert any("Buy now or wait?" in i.value for i in at.info)
-    cost = next(d.value for d in at.dataframe if "Cost" in d.value.columns).set_index("Cost")
-    assert cost.loc["Flat price", "Amount"] == "S$600,000"
+    cost, owning = [d.value.set_index("Cost") for d in at.dataframe if "Cost" in d.value.columns]
+    assert cost.loc["Downpayment", "Amount"] == "S$150,000"
+    assert owning.loc["Upfront (above)", "Amount"] == cost.loc["Total", "Amount"]
+    assert owning.loc["Loan interest", "Amount"] == goes.loc["Loan interest", "Whole loan"]
     assert cost.loc["Buyer's stamp duty", "Amount"] == "S$12,600"
     paid = next(d.value for d in at.dataframe if "Paid by" in d.value.columns).set_index("Paid by")
     assert paid.loc["Total", "Amount"] == cost.loc["Total", "Amount"]
-    assert paid.loc["Loan", "Amount"] == "S$450,000"
+    assert "Loan" not in paid.index
     when_table = next(d.value for d in at.dataframe if "Spare after buying" in d.value.columns)
     assert len(when_table) == 21                                      # every 3 months up to 5 years
     versus = when_table["Compared with buying now"]
@@ -171,6 +178,17 @@ def test_plan_page_answers_the_four_questions():
     assert total("Lowest point") <= total("After moving in") < total("Just before buying")
     assert total("Back to pre-purchase") >= total("Just before buying")
     assert any("the most you can pay and stay Comfortable" in s.value for s in at.success)
+
+
+def test_cost_tab_says_when_the_loan_outlasts_the_simulation(tmp_path, monkeypatch):
+    older = tmp_path / "household.yaml"
+    older.write_text(EXAMPLE.read_text().replace("age: 32", "age: 50").replace("age: 31", "age: 50"))
+    monkeypatch.setenv("HDB_HOUSEHOLD", str(older))
+    at = _fresh()
+    assert not at.exception
+    assert any("of the loan still to pay" in c.value for c in at.caption)
+    goes = next(d.value for d in at.dataframe if "Goes to" in d.value.columns)
+    assert goes.columns[2].startswith("Until ")
 
 
 def test_grant_and_hdb_loan_inputs_only_show_with_a_citizen_owner():
@@ -215,7 +233,7 @@ def test_early_repayment_what_if_compares_with_keeping_the_money():
     assert not at.exception
     assert any(h.value == "What if you pay off early?" for h in at.subheader)
     assert any(m.label == "Interest saved" for m in at.metric)
-    sources = next(d.value for d in at.dataframe if "Paid from" in d.value.columns)
+    sources = next(d.value for d in at.dataframe if list(d.value.columns) == ["Paid from", "Amount"])
     assert list(sources["Paid from"]) == ["Cash (that month's savings)", "Investments sold", "Total"]
     assert any("keeping the money invested" in i.value or "paying off early" in i.value for i in at.info)
     assert any(c.value.startswith("First early repayment in ") for c in at.sidebar.caption)

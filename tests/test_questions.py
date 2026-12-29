@@ -4,7 +4,7 @@ import pytest
 
 from engine.household import Decisions, Prepayment, Property, Scenario
 from engine.questions import (
-    Build, Sources, affordability_grid, by_source, costs, max_price, money_left, money_needed, prepayment_effect,
+    Build, Sources, affordability_grid, by_source, costs, max_price, money_left, money_needed, ownership, prepayment_effect,
     TodaySplit, rating_at, saving_plan, today_split, when_to_buy, with_price_and_renovation,
 )
 from engine.scenarios import run
@@ -65,6 +65,29 @@ def test_etf_to_sell_is_zero_with_enough_cash_and_capped_at_holdings(household, 
         s = scenario(hh)
         result, baseline, _ = run(s, policy)
         assert money_needed(result, baseline, s).etf_to_sell == pytest.approx(expected)
+
+
+def test_ownership_adds_up_to_price_interest_and_running_costs(household, policy):
+    for s in (scenario(household), scenario(household, purchase_month=12),
+              scenario(_citizens_low_income(household), loan_type="hdb"),
+              scenario(household, prepayment=Prepayment(amount=50_000, after_months=12))):
+        result, _, _ = run(s, policy)
+        c, own = costs(result), ownership(result)
+        f = result.frame
+        assert c.downpayment + own.loan_repaid == pytest.approx(c.price) and own.owed == 0
+        assert own.loan_repaid + own.interest == pytest.approx(f["instalment"].sum() + f["prepaid"].sum())
+        assert f.loc[own.until, "instalment"] > 0 and f.loc[own.until, "loan_balance"] == pytest.approx(0, abs=0.01)
+        assert 0 < own.running < f["running"].sum()
+        assert c.upfront == pytest.approx(sum(c.paid_by.values()) - c.loan)
+
+
+def test_ownership_stops_at_the_end_of_the_simulation(household, policy):
+    older = household.model_copy(update={k: household.person(k).model_copy(update={"age": 50})
+                                         for k in ("you", "partner")})
+    result, _, _ = run(scenario(older, tenure_years=25), policy)
+    own = ownership(result)
+    assert own.until == len(result.frame) - 1
+    assert own.owed > 0 and own.loan_repaid + own.owed == pytest.approx(result.plan.loan)
 
 
 def test_costs_split_cash_and_etfs_as_advised(household, policy):
